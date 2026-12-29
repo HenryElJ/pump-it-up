@@ -18,3 +18,14 @@ transform:
 
 test-dbt:
 	cd dbt && "$(DBT)" test --profiles-dir .
+
+.PHONY: train mlflow-ui
+MLFLOW_PORT ?= 5050
+export MLFLOW_ENABLE_TELEMETRY = false
+train:
+	$(PYTHON) -m src.pump_it_up.train
+
+mlflow-ui:
+	$(PYTHON) -m mlflow ui --host 127.0.0.1 --port $(MLFLOW_PORT) \
+		--backend-store-uri "sqlite:///$(CURDIR)/data/derived/mlflow/tracking.db" \
+		--no-serve-artifacts --default-artifact-root "file://$(CURDIR)/data/derived/mlflow/artifacts"

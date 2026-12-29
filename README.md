@@ -141,12 +141,99 @@ private snapshot. Both staged cast checks passed. To reproduce the synthetic
 checks alone, run `make test`. The EDA tests use temporary DuckDB views and
 cover split stability, deferred invalid casts and summary functions.
 
-## Next increments
+## Comparing baselines
 
-Add local MLflow tracking with the baseline. A future `make train` target
-will record fold metrics, Git revision, environment, seed and hyperparameters
-in a local SQLite store under `data/derived/`. Keep fitted artifacts private
-and write predictions only to `submissions/`.
+After package and private training approval, activate the project environment
+and run from the root against the same snapshot used for EDA.
+
+```sh
+source .venv/bin/activate
+make test
+make train
+make mlflow-ui
+```
+
+Open [the local dashboard](http://127.0.0.1:5050) and select
+`water-point-baselines`. Each invocation creates a majority run and a logistic
+run. The client writes directly to SQLite at `data/derived/mlflow/tracking.db`
+and a local `artifacts/` directory beside it. Training runs independently of
+the dashboard. Use the same checkout path because MLflow stores absolute
+artifact URIs. The UI binds to loopback and serves local experiments only.
+
+### What gets compared
+
+[Training](src/pump_it_up/train.py) reuses the EDA ID split with seed 42, reads
+only the training keys and labels for stratification, and filters by development
+ID before retrieving predictors. It skips the separate EDA scan of test casts.
+Each model sees the same five shuffled, stratified development folds, also
+seeded with 42. Every fold gets a fresh clone of the entire pipeline.
+The holdout remains reserved for one evaluation after model selection.
+
+[Both pipelines](src/pump_it_up/baseline.py) exclude the ID and label. The
+majority classifier establishes the accuracy available from class frequencies
+alone. Multinomial logistic regression uses L2 regularization, LBFGS, C=1
+and a 1,000-iteration cap. The three-class objective follows from the solver
+and the label count. The comparison uses the same preprocessing for both,
+so majority fit times include transformation costs.
+
+- Fit numeric medians and standardization on the training fold. Keep observed
+  zeroes and placeholder strings because their meaning varies by field.
+- Treat text, nullable booleans and the full ISO recording date as categories.
+  Use an explicit missing level and sparse one-hot encoding. An unseen level
+  produces zeros in that field's block. Exact dates may capture survey
+  campaigns. They cannot extrapolate a time trend. Construction year stays
+  numeric, including its zero marker. These choices give a starting point for
+  later controlled comparisons.
+
+### Reading a run
+
+Start with `mean.accuracy` and inspect the paired `fold.accuracy` histories.
+Means give each fold equal weight. Standard deviations use all five folds
+(ddof 0) and describe their spread. Also compare macro F1, balanced accuracy,
+precision and recall by class. Undefined precision is scored as zero.
+The confusion matrix sums validation counts across folds with true labels
+in rows and predicted labels in columns. A majority rule can score well on
+accuracy while missing every repair case. Check repair recall to see whether
+a candidate fixes that failure. Review fit seconds and convergence warnings
+before interpreting optimization results.
+
+Each run records the command, Git revision and working tree state, Python,
+package versions, estimator settings, preprocessing, split and seed. Explicit
+logging limits the two artifacts to package versions and the aggregate matrix.
+No fitted pipeline, inputs, individual predictions or holdout summaries are saved.
+
+### Development results
+
+The approved run used 47,520 development rows and 39 predictors. The figures
+below show mean ± population standard deviation across five validation folds.
+All scores are fractions. Fit time includes preprocessing.
+
+| Candidate | Accuracy | Macro F1 | Balanced accuracy | Fit seconds per fold |
+| --- | --- | --- | --- | --- |
+| Most frequent | 0.54308 ± 0.00005 | 0.23463 ± 0.00001 | 0.33333 ± 0.00000 | 2.29 ± 0.47 |
+| Logistic | 0.78512 ± 0.00422 | 0.66005 ± 0.00693 | 0.63649 ± 0.00636 | 37.68 ± 6.57 |
+
+| Class | Majority precision / recall | Logistic precision / recall |
+| --- | --- | --- |
+| Functional | 0.543 / 1.000 | 0.786 / 0.877 |
+| Functional needs repair | 0.000 / 0.000 | 0.551 / 0.282 |
+| Non functional | 0.000 / 0.000 | 0.809 / 0.750 |
+
+Logistic regression gained 24.20 percentage points of accuracy. It correctly
+identified 975 of 3,454 repair cases and classified 1,858 as functional.
+Neither run issued a convergence warning. Class imbalance and site clustering
+limit what random-fold accuracy tells us about maintenance triage.
+The holdout remains sealed. These runs used the staged implementation on
+parent revision `2945184`, recorded as a dirty tree in MLflow.
+
+Use `make mlflow-ui MLFLOW_PORT=5051` if port 5050 is busy.
+
+## Next experiments
+
+Compare future candidates on the same development folds. Separately test
+generalization to unseen regions with geographic groups kept together. Compare
+models within that grouped protocol because it changes the prediction task.
+Consider fold-local rare-level handling if sparse one-hot encoding is expensive.
 
 For CI, start with a GitHub Actions pull request job on Python 3.13.
 Run Ruff lint and format checks through a planned `make lint` target and
@@ -154,19 +241,8 @@ run `make test`. The synthetic build runs as part of the test suite. Temporary f
 without competition access. Keep databases, run logs and predictions out
 of Git and CI artifacts.
 
-## Modeling roadmap
+## Final evaluation
 
-1. **Reuse the split.** Keep the stratified 20% holdout sealed for final evaluation.
-2. **Design validation.** Check repeated records and spatial clusters within
-   development before choosing grouping rules for cross-validation.
-3. **Establish a baseline.** Compare a majority-class predictor with logistic
-   regression on the same five stratified folds shuffled with seed 42.
-   Fit numeric median imputation and scaling plus categorical missing-value
-   handling and one-hot encoding inside each fold. Ignore unseen categories
-   during transformation so validation can handle new values.
-4. **Improve and evaluate.** Compare tree ensembles and feature changes using
-   mean accuracy and fold variation. Check geographic generalization by
-   holding out regions. Evaluate the selected pipeline once on the holdout.
-5. **Prepare predictions.** Refit the selected pipeline on all labeled rows.
-   Match predictions by ID to the official template, verify its order and
-   schema, and save the result locally in `submissions/`.
+Evaluate the selected pipeline once on the sealed holdout. After approval,
+refit on the full labeled set and validate the submission against the template
+before exporting predictions under `submissions/`.

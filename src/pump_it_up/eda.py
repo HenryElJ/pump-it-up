@@ -28,15 +28,22 @@ def split_ids(keys):
     )
 
 
-def load_development(database):
+def load_development(database, *, verify_staged=True):
+    """Reuse the EDA partition. Training skips the cross-split integrity scan."""
     with duckdb.connect(str(database), read_only=True) as con:
-        check_casts(con)
+        if verify_staged:
+            check_casts(con)
         keys = con.sql("SELECT id, status_group FROM analytics.train").df()
         development, _ = split_ids(keys)
-        con.register("development_ids", pd.DataFrame({"id": development}))
+        # A join can evaluate lazy casts before discarding reserved keys.
+        # Push a key-only predicate through the view before projecting features.
+        allowed = set(development)
+        con.create_function("in_development", allowed.__contains__, ["VARCHAR"], "BOOLEAN")
         rows = con.sql(
-            "SELECT t.* FROM analytics.train t JOIN development_ids USING (id) ORDER BY id"
+            "SELECT * FROM analytics.train WHERE in_development(id) ORDER BY id"
         ).df()
+        if set(rows.id) != allowed:
+            raise ValueError("Incomplete development ID coverage")
     return rows.set_index("id", verify_integrity=True)
 
 

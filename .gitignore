@@ -43,3 +43,7 @@ profiles.yml
 # Project-local dbt configuration and generated user ID
 !/dbt/profiles.yml
 .user.yml
+
+# Local MLflow databases and artifacts
+/mlflow.db*
+/mlflow-artifacts/

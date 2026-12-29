@@ -1,12 +1,15 @@
-"""Log two paired baseline runs to a private, local MLflow experiment."""
+"""Log selected paired runs to a private, local MLflow experiment."""
 
+import argparse
 import os
 import platform
 import subprocess
 from importlib.metadata import distributions
 from pathlib import Path
 
-from .baseline import build_pipeline, candidates, development_folds, evaluate, predictors, LABELS
+from .baseline import (
+    DEFAULT_MODELS, LABELS, build_pipeline, candidates, development_folds, evaluate, predictors,
+)
 from .eda import load_development, SEED, TARGET
 
 EXPERIMENT = "water-point-baselines"
@@ -31,11 +34,11 @@ def local_client(directory):
     return client, experiment_id
 
 
-def metadata():
+def metadata(models):
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     dirty = bool(subprocess.check_output(["git", "status", "--porcelain"]))
     return {
-        "command": "make train",
+        "command": "make train MODELS='" + " ".join(models) + "'",
         "git_revision": revision,
         "dirty_tree": dirty,
         "python": platform.python_version(),
@@ -52,15 +55,26 @@ def metadata():
     }
 
 
-def train(database, directory=STORE):
+def select_models(names):
+    available = candidates()
+    if not names or len(set(names)) != len(names):
+        raise ValueError("Select each candidate at most once and supply at least one")
+    unknown = set(names) - available.keys()
+    if unknown:
+        raise ValueError(f"Unknown candidates: {sorted(unknown)}")
+    return {name: available[name] for name in names}
+
+
+def train(database, directory=STORE, models=DEFAULT_MODELS):
+    selected = select_models(models)
     frame = load_development(database, verify_staged=False)
     features = predictors(frame)
     target = frame[TARGET]
     folds = development_folds(target)
     client, experiment_id = local_client(directory)
-    params = metadata()
+    params = metadata(models)
     packages = {dist.name: dist.version for dist in distributions()}
-    for name, estimator in candidates().items():
+    for name, estimator in selected.items():
         run = client.create_run(experiment_id, run_name=name)
         run_id = run.info.run_id
         try:
@@ -78,7 +92,7 @@ def train(database, directory=STORE):
             for key, row in summary.iterrows():
                 client.log_metric(run_id, f"mean.{key}", row["mean"])
                 client.log_metric(run_id, f"std.{key}", row["std"])
-            for key in ("fit_seconds", "convergence_warnings"):
+            for key in ("fit_seconds", "fit_warnings", "convergence_warnings"):
                 client.log_metric(run_id, f"total.{key}", float(results[key].sum()))
             client.log_dict(run_id, {
                 "actual_rows": list(LABELS),
@@ -93,4 +107,7 @@ def train(database, directory=STORE):
 
 
 if __name__ == "__main__":
-    train(Path(os.environ.get("PUMPS_DB", "data/derived/pumps.duckdb")))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--models", nargs="+", choices=list(candidates()), default=DEFAULT_MODELS)
+    args = parser.parse_args()
+    train(Path(os.environ.get("PUMPS_DB", "data/derived/pumps.duckdb")), models=args.models)

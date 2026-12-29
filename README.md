@@ -154,8 +154,16 @@ make mlflow-ui
 ```
 
 Open [the local dashboard](http://127.0.0.1:5050) and select
-`water-point-baselines`. Each invocation creates a majority run and a logistic
-run. The client writes directly to SQLite at `data/derived/mlflow/tracking.db`
+`water-point-baselines`. By default `make train` runs `majority` and `logistic`.
+To run only the three additional candidates after approval, use
+
+```sh
+make train MODELS="logistic_balanced forest forest_balanced"
+```
+
+The same selection works with `python -m src.pump_it_up.train --models`
+followed by space-separated candidate names. Supply each name once.
+Each selected model gets its own run. The client writes directly to SQLite at `data/derived/mlflow/tracking.db`
 and a local `artifacts/` directory beside it. Training runs independently of
 the dashboard. Use the same checkout path because MLflow stores absolute
 artifact URIs. The UI binds to loopback and serves local experiments only.
@@ -169,11 +177,11 @@ Each model sees the same five shuffled, stratified development folds, also
 seeded with 42. Every fold gets a fresh clone of the entire pipeline.
 The holdout remains reserved for one evaluation after model selection.
 
-[Both pipelines](src/pump_it_up/baseline.py) exclude the ID and label. The
+[All pipelines](src/pump_it_up/baseline.py) exclude the ID and label. The
 majority classifier establishes the accuracy available from class frequencies
 alone. Multinomial logistic regression uses L2 regularization, LBFGS, C=1
 and a 1,000-iteration cap. The three-class objective follows from the solver
-and the label count. The comparison uses the same preprocessing for both,
+and the label count. The comparison uses the same preprocessing for every model,
 so majority fit times include transformation costs.
 
 - Fit numeric medians and standardization on the training fold. Keep observed
@@ -184,6 +192,29 @@ so majority fit times include transformation costs.
   campaigns. They cannot extrapolate a time trend. Construction year stays
   numeric, including its zero marker. These choices give a starting point for
   later controlled comparisons.
+
+### Controlled comparisons
+
+`logistic_balanced` clones the original logistic estimator and changes only
+`class_weight`. The two forests use 100 trees, a square-root feature sample
+per split, seed 42 and one worker. `forest_balanced` changes the same single
+parameter relative to `forest`. In each balanced fit scikit-learn computes
+inverse-frequency weights from that fold's training labels. Validation metrics
+remain unweighted. No rows are resampled to rebalance labels.
+
+Each candidate uses the shared sparse pipeline. One worker bounds parallel
+tree construction on the Intel Mac. Folds run sequentially and release their
+fitted trees after scoring. Fully grown trees can still consume substantial
+memory on high-cardinality data. `total.fit_seconds` includes preprocessing
+and excludes prediction and tracking overhead. `total.fit_warnings` counts
+captured fit warnings, including convergence warnings.
+
+Compare only finished clean runs on the same snapshot with matching sort,
+partition, CV settings, seed and preprocessing. Align `fold.accuracy` by
+MLflow step 1–5. Subtract the corresponding clean logistic accuracy from
+each candidate accuracy and multiply by 100 for percentage points. Check
+repair precision alongside recall to quantify false repair alerts.
+Keep geographic splits in a separate comparison.
 
 ### Reading a run
 
@@ -202,29 +233,70 @@ package versions, estimator settings, preprocessing, split and seed. Explicit
 logging limits the two artifacts to package versions and the aggregate matrix.
 No fitted pipeline, inputs, individual predictions or holdout summaries are saved.
 
-### Development results
+### Controlled development results
 
-The approved run used 47,520 development rows and 39 predictors. The figures
-below show mean ± population standard deviation across five validation folds.
-All scores are fractions. Fit time includes preprocessing.
+The four finished runs below used clean revisions `9de2ce1` (original baselines)
+and `0d10e65` (new candidates). They share the same 47,520 development rows,
+39 predictors, preprocessing, seed 42 and five shuffled stratified folds.
+The 20% holdout and competition test features remained sealed.
 
-| Candidate | Accuracy | Macro F1 | Balanced accuracy | Fit seconds per fold |
-| --- | --- | --- | --- | --- |
-| Most frequent | 0.54308 ± 0.00005 | 0.23463 ± 0.00001 | 0.33333 ± 0.00000 | 2.29 ± 0.47 |
-| Logistic | 0.78512 ± 0.00422 | 0.66005 ± 0.00693 | 0.63649 ± 0.00636 | 37.68 ± 6.57 |
+Scores are means across folds, expressed as percentages. Fit time sums the
+five pipeline fits, including preprocessing, and excludes prediction and logging.
+Class abbreviations are F (functional), R (functional needs repair) and
+N (non functional).
 
-| Class | Majority precision / recall | Logistic precision / recall |
-| --- | --- | --- |
-| Functional | 0.543 / 1.000 | 0.786 / 0.877 |
-| Functional needs repair | 0.000 / 0.000 | 0.551 / 0.282 |
-| Non functional | 0.000 / 0.000 | 0.809 / 0.750 |
+| Candidate | Accuracy | Macro F1 | Balanced accuracy | F recall | R recall | N recall | R precision | Fit seconds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Majority | 54.31 | 23.46 | 33.33 | 100.00 | 0.00 | 0.00 | 0.00 | 10.6 |
+| Logistic | 78.51 | 66.01 | 63.65 | 87.75 | 28.23 | 74.97 | 55.08 | 135.1 |
+| Balanced logistic | 75.97 | 67.00 | 69.45 | 79.18 | 53.47 | 75.71 | 35.88 | 113.9 |
+| Random forest | 80.58 | 68.82 | 66.39 | 89.24 | 32.48 | 77.44 | 57.31 | 2,288.3 |
 
-Logistic regression gained 24.20 percentage points of accuracy. It correctly
-identified 975 of 3,454 repair cases and classified 1,858 as functional.
-Neither run issued a convergence warning. Class imbalance and site clustering
-limit what random-fold accuracy tells us about maintenance triage.
-The holdout remains sealed. These runs used the staged implementation on
-parent revision `2945184`, recorded as a dirty tree in MLflow.
+Paired accuracy differences in percentage points relative to the clean
+logistic run, ordered by MLflow step, are shown below. These are descriptive
+comparisons because the folds share training observations.
+
+| Candidate | Fold 1 | Fold 2 | Fold 3 | Fold 4 | Fold 5 | Mean |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Majority | −23.66 | −24.95 | −24.04 | −24.27 | −24.10 | −24.20 |
+| Balanced logistic | −2.27 | −2.86 | −2.21 | −2.62 | −2.73 | −2.54 |
+| Random forest | +2.26 | +1.66 | +2.07 | +2.15 | +2.20 | +2.07 |
+
+Each cell below gives pooled validation prediction counts in **F / R / N**
+order for the true class in the column heading. Every development point
+contributes once per candidate.
+
+| Candidate | True F | True R | True N |
+| --- | --- | --- | --- |
+| Majority | 25807 / 0 / 0 | 3454 / 0 / 0 | 18259 / 0 / 0 |
+| Logistic | 22645 / 540 / 2622 | 1858 / 975 / 621 | 4315 / 255 / 13689 |
+| Balanced logistic | 20433 / 2369 / 3005 | 1137 / 1847 / 470 | 3505 / 931 / 13823 |
+| Random forest | 23030 / 582 / 2195 | 1806 / 1122 / 526 | 3863 / 256 / 14140 |
+
+**Use the unweighted forest as the accuracy benchmark.** It won all five
+folds against logistic regression and led macro F1. It caught 147 more repair
+cases, yet still classified 1,806 repair cases as functional. The majority
+rule missed every repair case and every non-functional point.
+
+**Retain balanced logistic regression for the repair-recall comparison.**
+Weighting caught 872 additional repair cases relative to logistic regression,
+but false repair alerts rose from 795 to 3,300. It led balanced accuracy
+while losing competition accuracy on every fold.
+
+### Computational limits
+
+The unweighted forest took 38.1 minutes of fitting, about 17 times the
+clean logistic baseline. Its fold fits ranged from roughly 6 to 11 minutes.
+All completed runs logged zero convergence warnings. Times are local
+measurements and can vary with CPU load and memory pressure.
+
+On the 8 GB Intel Mac, fitting 100 full trees on the wide sparse input was
+costly even with one worker. The balanced forest was stopped by request
+after more than an hour. MLflow marks it `KILLED`. The current evaluator
+writes fold scores only after all folds finish, so no partial scores or
+reliable total fit time are available. Exclude it from rankings and draw
+no conclusion about weighting forests. The next comparison should record
+progress and elapsed time as each fold finishes.
 
 Use `make mlflow-ui MLFLOW_PORT=5051` if port 5050 is busy.
 

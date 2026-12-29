@@ -1,4 +1,4 @@
-"""Development-only, paired cross-validation of the two baseline candidates."""
+"""Development-only, paired cross-validation of selected model candidates."""
 
 from time import perf_counter
 import warnings
@@ -8,6 +8,7 @@ import pandas as pd
 from sklearn.base import clone
 from sklearn.compose import ColumnTransformer
 from sklearn.dummy import DummyClassifier
+from sklearn.ensemble import RandomForestClassifier
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
@@ -56,10 +57,20 @@ def build_pipeline(features, estimator):
     return Pipeline([("preprocess", transform), ("classifier", estimator)])
 
 
+DEFAULT_MODELS = ("majority", "logistic")
+
+
 def candidates():
+    logistic = LogisticRegression(solver="lbfgs", C=1.0, max_iter=1000, random_state=SEED)
+    forest = RandomForestClassifier(
+        n_estimators=100, max_features="sqrt", random_state=SEED, n_jobs=1
+    )
     return {
         "majority": DummyClassifier(strategy="most_frequent"),
-        "logistic": LogisticRegression(solver="lbfgs", C=1.0, max_iter=1000, random_state=SEED),
+        "logistic": logistic,
+        "logistic_balanced": clone(logistic).set_params(class_weight="balanced"),
+        "forest": forest,
+        "forest_balanced": clone(forest).set_params(class_weight="balanced"),
     }
 
 
@@ -103,9 +114,11 @@ def evaluate(pipeline, features, target, folds):
         predicted = model.predict(features.iloc[valid])
         actual = target.iloc[valid]
         matrix += confusion_matrix(actual, predicted, labels=LABELS)
+        del model  # Release the fitted trees before the next fold starts.
         results.append({
             **scores(actual, predicted),
             "fit_seconds": elapsed,
+            "fit_warnings": len(caught),
             "convergence_warnings": sum(issubclass(w.category, ConvergenceWarning) for w in caught),
         })
     return pd.DataFrame(results), matrix

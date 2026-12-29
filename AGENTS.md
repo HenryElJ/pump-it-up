@@ -1,6 +1,7 @@
 # Development guide
 
-Target Python 3.13. Run commands from the repository root. Keep reusable
+Target Python 3.13 on macOS 14 x86_64. Verify binary wheels and dependency
+constraints before adding pins. Run commands from the repository root. Keep reusable
 loading, preprocessing and modeling code in `src/`. Keep notebooks focused
 on exploration and interpretation. Run them from a clean kernel before sharing.
 
@@ -13,6 +14,22 @@ on exploration and interpretation. Run them from a clean kernel before sharing.
   embedded records before staging. Check the staged diff for private data.
 - Align training features and labels by `id`. Require unique keys, identical
   ID sets and complete labels. Exclude both `id` and `status_group` from predictors.
+
+## Pipeline boundaries
+
+- Use `make test` with temporary synthetic inputs. Run `make ingest` only
+  when private data access is authorized. Refresh all four DuckDB raw tables
+  in one transaction so failed validation preserves the last good snapshot.
+- Next, use dbt Core with dbt-duckdb for deterministic row-level SQL,
+  explicit types and key, relationship and domain tests. Keep labels separate
+  from predictors. Never compute population statistics or encodings in SQL.
+- Add local MLflow tracking alongside baseline training. Put its SQLite store
+  and artifacts under `data/derived/`. Log parameters, versions and metrics
+  without input examples, individual predictions or raw records.
+- Add Make targets as stages become runnable. Plan GitHub Actions on pull
+  requests with Python 3.13, Ruff lint and format checks, synthetic ingestion
+  and later dbt tests against a temporary database. Keep CI independent of
+  competition downloads, private credentials and persistent tracking stores.
 
 ## Experiments
 
@@ -41,7 +58,8 @@ packages, training, submitting predictions or publishing changes.
 - Review staged changes for private data and credentials.
 - Stage only files relevant to the task.
 - Generate descriptive commit messages.
-- Automatically push verified changes to the feature branch.
+- Commit verified changes locally. Ask for explicit approval before pushing
+  the feature branch.
 - Never force-push or merge into main without approval.
 - Do not commit raw data, model artifacts or submissions.
 - If verification fails, stop and report the issue.

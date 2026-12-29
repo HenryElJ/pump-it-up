@@ -3,13 +3,16 @@
 import argparse
 import os
 import platform
+import signal
 import subprocess
 from importlib.metadata import distributions
 from pathlib import Path
+from time import perf_counter
 
 from .baseline import (
     DEFAULT_MODELS, LABELS, build_pipeline, candidates, development_folds, evaluate, predictors,
 )
+from .boosting import BOOSTERS, native_pipeline
 from .eda import load_development, SEED, TARGET
 
 EXPERIMENT = "water-point-baselines"
@@ -59,10 +62,23 @@ def select_models(names):
     available = candidates()
     if not names or len(set(names)) != len(names):
         raise ValueError("Select each candidate at most once and supply at least one")
-    unknown = set(names) - available.keys()
+    unknown = set(names) - available.keys() - BOOSTERS.keys()
     if unknown:
         raise ValueError(f"Unknown candidates: {sorted(unknown)}")
-    return {name: available[name] for name in names}
+    return {name: BOOSTERS[name]() if name in BOOSTERS else available[name] for name in names}
+
+
+def preprocessing(name):
+    if name not in BOOSTERS:
+        return {}
+    return {
+        "numeric": "float32, native missing, unscaled",
+        "categorical": (
+            "native string with __MISSING__, unseen strings retained"
+            if name == "catboost" else "native unordered fold categories, unseen to missing"
+        ),
+        "target_encoding": "fold-local label index" if name == "xgboost" else "class names",
+    }
 
 
 def train(database, directory=STORE, models=DEFAULT_MODELS):
@@ -78,15 +94,31 @@ def train(database, directory=STORE, models=DEFAULT_MODELS):
         run = client.create_run(experiment_id, run_name=name)
         run_id = run.info.run_id
         try:
-            configuration = {**params, "model": type(estimator).__name__, **estimator.get_params()}
+            start = perf_counter()
+            print(f"{name} {run_id} starting {len(folds)} folds", flush=True)
+            pipeline = (native_pipeline(name, features, estimator) if name in BOOSTERS
+                        else build_pipeline(features, estimator))
+            configuration = {
+                **params, **preprocessing(name), "model": type(estimator).__name__,
+                **estimator.get_params(),
+            }
             for key, value in configuration.items():
                 client.log_param(run_id, key, str(value))
             client.log_dict(run_id, packages, "versions.json")
-            pipeline = build_pipeline(features, estimator)
-            results, matrix = evaluate(pipeline, features, target, folds)
-            for fold, row in enumerate(results.to_dict("records"), start=1):
-                for key, value in row.items():
-                    client.log_metric(run_id, f"fold.{key}", value, step=fold)
+
+            def record_fold(step, metrics):
+                for key, value in metrics.items():
+                    client.log_metric(run_id, f"fold.{key}", value, step=step)
+                client.log_metric(run_id, "fold.elapsed_seconds", perf_counter() - start, step=step)
+                client.log_metric(run_id, "completed_folds", step, step=step)
+                print(
+                    f"{name} fold {step}/{len(folds)} accuracy={metrics['accuracy']:.4f} "
+                    f"fit={metrics['fit_seconds']:.2f}s elapsed={perf_counter() - start:.2f}s",
+                    flush=True,
+                )
+
+            results, matrix = evaluate(pipeline, features, target, folds, on_fold=record_fold)
+            client.log_metric(run_id, "total.elapsed_seconds", perf_counter() - start)
             summary = results.mean().to_frame("mean")
             summary["std"] = results.std(ddof=0)
             for key, row in summary.iterrows():
@@ -100,14 +132,22 @@ def train(database, directory=STORE, models=DEFAULT_MODELS):
                 "counts": matrix.tolist(),
             }, "confusion_matrix.json")
             print(name, run_id, summary.to_string(), matrix, sep="\n", flush=True)
+        except (KeyboardInterrupt, SystemExit):
+            client.set_terminated(run_id, status="KILLED")
+            raise
         except BaseException:
             client.set_terminated(run_id, status="FAILED")
             raise
         client.set_terminated(run_id)
 
 
+def interrupt_training(signum, frame):
+    raise KeyboardInterrupt
+
+
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, interrupt_training)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--models", nargs="+", choices=list(candidates()), default=DEFAULT_MODELS)
+    parser.add_argument("--models", nargs="+", choices=[*candidates(), *BOOSTERS], default=DEFAULT_MODELS)
     args = parser.parse_args()
     train(Path(os.environ.get("PUMPS_DB", "data/derived/pumps.duckdb")), models=args.models)

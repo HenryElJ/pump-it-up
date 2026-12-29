@@ -8,3 +8,6 @@ scikit-learn==1.7.2
 dbt-core==1.12.3
 dbt-duckdb==1.11.0
 mlflow==3.19.0
+catboost==1.2.10
+lightgbm==4.7.0
+xgboost==3.5.0

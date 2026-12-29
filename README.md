@@ -181,8 +181,8 @@ The holdout remains reserved for one evaluation after model selection.
 majority classifier establishes the accuracy available from class frequencies
 alone. Multinomial logistic regression uses L2 regularization, LBFGS, C=1
 and a 1,000-iteration cap. The three-class objective follows from the solver
-and the label count. The comparison uses the same preprocessing for every model,
-so majority fit times include transformation costs.
+and the label count. The original five candidates share the following
+preprocessing, so majority fit times include transformation costs.
 
 - Fit numeric medians and standardization on the training fold. Keep observed
   zeroes and placeholder strings because their meaning varies by field.
@@ -292,11 +292,59 @@ measurements and can vary with CPU load and memory pressure.
 
 On the 8 GB Intel Mac, fitting 100 full trees on the wide sparse input was
 costly even with one worker. The balanced forest was stopped by request
-after more than an hour. MLflow marks it `KILLED`. The current evaluator
-writes fold scores only after all folds finish, so no partial scores or
-reliable total fit time are available. Exclude it from rankings and draw
-no conclusion about weighting forests. The next comparison should record
-progress and elapsed time as each fold finishes.
+after more than an hour. MLflow marks it `KILLED`. That run predates incremental
+logging, so it has no partial scores or reliable total fit time. Exclude it
+from rankings and draw no conclusion about weighting forests.
+
+### Gradient boosting on the 8 GB Intel Mac
+
+The project pins CatBoost 1.2.10, LightGBM 4.7.0 and XGBoost 3.5.0. Wheel
+resolution, imports and synthetic fits were checked on Intel macOS 14.8.9
+and Python 3.13.3. LightGBM and XGBoost use the existing Intel OpenMP
+runtime (`libomp`). Each candidate runs sequentially on CPU with one worker,
+100 boosting rounds, learning rate 0.1 and seed 42. Run CatBoost first.
+Use these commands only after private training approval.
+
+```sh
+source .venv/bin/activate
+make train MODELS=catboost
+make train MODELS=lightgbm
+make train MODELS=xgboost
+```
+
+[Native pipelines](src/pump_it_up/boosting.py) keep the original predictor
+set, development partition, shuffled stratified folds and scoring functions.
+All three retain numeric missing values and use unscaled float32 numbers.
+Booleans, text and dates remain categorical. Marker strings and zeros stay
+as observed. Each fold fits a fresh pipeline without validation-based stopping.
+
+| Candidate | Initial limits | How categories are handled |
+| --- | --- | --- |
+| CatBoost | Depth 6, single-field categorical statistics, file writing disabled | Missing entries become `__MISSING__`. Native string categories and unseen values go directly to the fitted classifier. |
+| LightGBM | 31 leaves, 127 numeric bins, deterministic column-wise construction | Unordered pandas categories use levels learned from the training fold. Unknowns become missing. |
+| XGBoost | Histogram trees, depth 5, 128 bins | Native pandas categories use the same fold-local vocabulary rule. The fold's class labels are mapped to consecutive integers and restored before scoring. |
+
+These limits reduce parallel memory use and avoid a large one-hot matrix.
+High-cardinality features still have a cost. Compare each complete pipeline
+against the four finished benchmarks above. Both the estimator and categorical
+representation change, so score differences cannot isolate the effect of
+the tree algorithm alone.
+
+### Monitoring and interruptions
+
+The terminal shows the run ID, fold number, accuracy, pipeline fit time and
+elapsed time. MLflow saves each completed fold's metrics immediately, then
+updates `completed_folds`. `fold.fit_seconds` measures fitting including
+preprocessing. `fold.elapsed_seconds` is cumulative wall time through scoring
+and metric writes. `total.fit_seconds` remains comparable to the prior runs.
+`total.elapsed_seconds` covers the candidate through the last fold log,
+excluding final summary logging and the shared data load.
+
+A handled Ctrl-C or SIGTERM marks the active run `KILLED` and preserves
+completed steps. A hard kill can leave a stale active run. Compare only
+`FINISHED` runs with five complete steps. Check `dirty_tree=False`, revision,
+versions and the paired validation steps before interpreting differences.
+Keep grouped validation in its own report.
 
 Use `make mlflow-ui MLFLOW_PORT=5051` if port 5050 is busy.
 

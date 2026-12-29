@@ -348,6 +348,68 @@ Keep grouped validation in its own report.
 
 Use `make mlflow-ui MLFLOW_PORT=5051` if port 5050 is busy.
 
+### Gradient boosting results
+
+All three candidates finished from clean commit `7c7ae2f`, the two-worker
+update to `5a4467d`. Each ran alone with five sequential folds. MLflow
+recorded `cpu_workers=2`, the corresponding native worker setting, five
+completed steps and zero captured fit warnings per booster. No run reached
+the 30-minute process limit. The holdout and competition test features
+remained sealed.
+
+The comparison uses the same 47,520 development rows and shuffled stratified
+folds as the clean earlier runs. Scores and class recalls are fold means in
+percent. F, R and N denote functional, functional needs repair and non
+functional. Fit seconds sum the five pipeline fits, including transformations.
+
+| Candidate | Accuracy | Macro F1 | Balanced accuracy | F recall | R recall | N recall | R precision | Fit seconds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Majority | 54.31 | 23.46 | 33.33 | 100.00 | 0.00 | 0.00 | 0.00 | 10.6 |
+| Logistic | 78.51 | 66.01 | 63.65 | 87.75 | 28.23 | 74.97 | 55.08 | 135.1 |
+| Balanced logistic | 75.97 | 67.00 | 69.45 | 79.18 | 53.47 | 75.71 | 35.88 | 113.9 |
+| Random forest | 80.58 | 68.82 | 66.39 | 89.24 | 32.48 | 77.44 | 57.31 | 2,288.3 |
+| CatBoost | 77.59 | 61.77 | 59.44 | 90.85 | 17.17 | 70.29 | 62.42 | 322.4 |
+| LightGBM | 79.48 | 67.77 | 65.77 | 87.58 | 32.86 | 76.87 | 52.03 | 58.1 |
+| XGBoost | 75.58 | 58.70 | 56.31 | 94.95 | 14.16 | 59.82 | 71.53 | 133.8 |
+
+The following pairs show **validation accuracy (%) / cumulative seconds**
+at each completed fold. Process time also includes interpreter startup,
+data loading and final reporting. The 30-minute limit applied separately to
+each process.
+
+| Candidate | Fold 1 | Fold 2 | Fold 3 | Fold 4 | Fold 5 | Process time |
+| --- | --- | --- | --- | --- | --- | --- |
+| CatBoost | 77.86 / 47.7 | 78.00 / 180.6 | 77.61 / 239.5 | 77.74 / 280.0 | 76.77 / 330.1 | 5m 46s |
+| LightGBM | 79.35 / 12.9 | 79.99 / 24.7 | 79.55 / 36.1 | 79.44 / 47.7 | 79.10 / 65.5 | 1m 24s |
+| XGBoost | 75.66 / 27.5 | 75.98 / 58.3 | 75.52 / 78.0 | 75.39 / 112.1 | 75.36 / 140.1 | 2m 44s |
+
+**Keep the forest as the accuracy benchmark and LightGBM as the fast
+benchmark.** LightGBM gained 0.97 percentage points over logistic regression
+and reduced fit time by 57%. It beat logistic on each paired fold by 0.70
+to 1.37 points. It trailed the forest on every fold by 0.87 to 1.49 points,
+averaging a 1.10-point gap, while using about one thirty-ninth of the fit
+time. These are observed costs on this machine. Worker counts, preprocessing
+and system load differ across runs. No single factor explains the timing
+differences.
+
+| Candidate | True F → F / R / N | True R → F / R / N | True N → F / R / N |
+| --- | --- | --- | --- |
+| CatBoost | 23446 / 246 / 2115 | 2251 / 593 / 610 | 5313 / 112 / 12834 |
+| LightGBM | 22601 / 727 / 2479 | 1768 / 1135 / 551 | 3903 / 321 / 14035 |
+| XGBoost | 24504 / 111 / 1192 | 2569 / 489 / 396 | 7252 / 84 / 10923 |
+
+LightGBM found 13 more repair cases than the forest while generating 210
+more false repair alerts. Balanced logistic regression still led repair
+recall and balanced accuracy. XGBoost had the highest repair precision among
+the boosters but detected only 489 of 3,454 repair cases. It classified
+7,252 non-functional points as functional. CatBoost missed 2,861 repair cases
+and took over five times as long to fit as LightGBM.
+
+These fixed, untuned configurations compare full pipelines. Random folds can
+share local infrastructure and survey practices, and their training sets
+overlap. The paired differences describe this snapshot. Geographic robustness
+needs a separate validation protocol.
+
 ## Next experiments
 
 Compare future candidates on the same development folds. Separately test

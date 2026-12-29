@@ -33,3 +33,15 @@ Use synthetic fixtures in `tests/` for alignment, unseen categories, missing
 values and submission ordering. Run `python -m unittest discover -s tests`
 after code changes. Report checks run and any gaps. Ask before installing
 packages, training, submitting predictions or publishing changes.
+
+## Git workflow
+
+- Create a descriptive feature branch for each task.
+- Run all relevant tests before committing.
+- Review staged changes for private data and credentials.
+- Stage only files relevant to the task.
+- Generate descriptive commit messages.
+- Automatically push verified changes to the feature branch.
+- Never force-push or merge into main without approval.
+- Do not commit raw data, model artifacts or submissions.
+- If verification fails, stop and report the issue.

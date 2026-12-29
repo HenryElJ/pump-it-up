@@ -39,3 +39,7 @@ profiles.yml
 # Credentials
 .env
 .env.*
+
+# Project-local dbt configuration and generated user ID
+!/dbt/profiles.yml
+.user.yml

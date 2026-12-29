@@ -10,7 +10,7 @@ INPUTS = {
     "train_features": "train_features.csv",
     "train_labels": "train_labels.csv",
     "test_features": "test_features.csv",
-    "submission_template": "submission_format.csv",
+    "submission_template": "SubmissionFormat.csv",
 }
 
 

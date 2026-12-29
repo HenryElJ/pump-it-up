@@ -19,6 +19,16 @@ __pycache__/
 /submissions/*
 !/submissions/.gitkeep
 /models/
+/mlruns/
+/mlartifacts/
+*.duckdb*
+*.db
+*.db-*
+*.sqlite*
+**/target/
+**/dbt_packages/
+**/logs/
+profiles.yml
 
 # Local data exports and archives
 *.csv

@@ -4,16 +4,27 @@
 # Python
 __pycache__/
 *.pyc
+*.pyo
 .venv/
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
 
 # Jupyter
 .ipynb_checkpoints/
 
 # Competition data
 /data/
-/submissions/
+/submissions/*
+!/submissions/.gitkeep
 /models/
+
+# Local data exports and archives
+*.csv
+*.csv.gz
+*.parquet
+*.zip
 
 # Credentials
 .env

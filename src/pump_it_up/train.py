@@ -12,7 +12,7 @@ from time import perf_counter
 from .baseline import (
     DEFAULT_MODELS, LABELS, build_pipeline, candidates, development_folds, evaluate, predictors,
 )
-from .boosting import BOOSTERS, native_pipeline
+from .boosting import BOOSTERS, CPU_WORKERS, native_pipeline
 from .eda import load_development, SEED, TARGET
 
 EXPERIMENT = "water-point-baselines"
@@ -72,6 +72,7 @@ def preprocessing(name):
     if name not in BOOSTERS:
         return {}
     return {
+        "cpu_workers": CPU_WORKERS,
         "numeric": "float32, native missing, unscaled",
         "categorical": (
             "native string with __MISSING__, unseen strings retained"

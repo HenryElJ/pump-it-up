@@ -301,7 +301,7 @@ from rankings and draw no conclusion about weighting forests.
 The project pins CatBoost 1.2.10, LightGBM 4.7.0 and XGBoost 3.5.0. Wheel
 resolution, imports and synthetic fits were checked on Intel macOS 14.8.9
 and Python 3.13.3. LightGBM and XGBoost use the existing Intel OpenMP
-runtime (`libomp`). Each candidate runs sequentially on CPU with one worker,
+runtime (`libomp`). Candidates and folds run sequentially. Each booster uses two CPU workers,
 100 boosting rounds, learning rate 0.1 and seed 42. Run CatBoost first.
 Use these commands only after private training approval.
 

@@ -8,13 +8,15 @@ from sklearn.preprocessing import LabelEncoder
 from .baseline import predictors
 from .eda import SEED
 
+CPU_WORKERS = 2
+
 
 def catboost():
     from catboost import CatBoostClassifier
 
     return CatBoostClassifier(
         loss_function="MultiClass", iterations=100, depth=6, learning_rate=0.1,
-        random_seed=SEED, thread_count=1, task_type="CPU", max_ctr_complexity=1,
+        random_seed=SEED, thread_count=CPU_WORKERS, task_type="CPU", max_ctr_complexity=1,
         allow_writing_files=False, verbose=False,
     )
 
@@ -24,7 +26,7 @@ def lightgbm():
 
     return LGBMClassifier(
         objective="multiclass", n_estimators=100, num_leaves=31, learning_rate=0.1,
-        random_state=SEED, n_jobs=1, max_bin=127, deterministic=True,
+        random_state=SEED, n_jobs=CPU_WORKERS, max_bin=127, deterministic=True,
         force_col_wise=True, verbosity=-1,
     )
 
@@ -34,7 +36,7 @@ def xgboost():
 
     return XGBClassifier(
         objective="multi:softprob", n_estimators=100, max_depth=5, learning_rate=0.1,
-        random_state=SEED, n_jobs=1, tree_method="hist", max_bin=128,
+        random_state=SEED, n_jobs=CPU_WORKERS, tree_method="hist", max_bin=128,
         enable_categorical=True, device="cpu",
     )
 
@@ -89,7 +91,9 @@ class NativeClassifier(ClassifierMixin, BaseEstimator):
         return self
 
     def predict(self, X):
-        labels = self.model_.predict(X).reshape(-1)
+        # CatBoost prediction defaults to all CPU cores independently of fitting.
+        options = {"thread_count": CPU_WORKERS} if self.name == "catboost" else {}
+        labels = self.model_.predict(X, **options).reshape(-1)
         if self.name == "xgboost":
             return self.encoder_.inverse_transform(labels.astype(int))
         return labels

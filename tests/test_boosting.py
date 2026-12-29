@@ -32,7 +32,7 @@ class BoostingTests(unittest.TestCase):
             with self.subTest(candidate=name):
                 params = estimator.get_params()
                 self.assertEqual(params.get("random_seed", params.get("random_state")), SEED)
-                self.assertEqual(params.get("thread_count", params.get("n_jobs")), 1)
+                self.assertEqual(params.get("thread_count", params.get("n_jobs")), 2)
                 pipeline = native_pipeline(name, frame, estimator)
                 model = clone(pipeline).fit(frame.iloc[:-1], frame[TARGET].iloc[:-1])
                 valid = model["preprocess"].transform(frame.iloc[-1:])
@@ -67,6 +67,9 @@ class BoostingTests(unittest.TestCase):
             for run in runs:
                 self.assertEqual(run.info.status, "FINISHED")
                 self.assertIn("native", run.data.params["categorical"])
+                worker_key = "thread_count" if run.info.run_name == "catboost" else "n_jobs"
+                self.assertEqual(run.data.params[worker_key], "2")
+                self.assertEqual(run.data.params["cpu_workers"], "2")
                 self.assertEqual(run.data.metrics["completed_folds"], 5)
                 self.assertGreaterEqual(run.data.metrics["total.elapsed_seconds"],
                                         run.data.metrics["total.fit_seconds"])

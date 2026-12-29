@@ -7,7 +7,7 @@ import duckdb
 from src.pump_it_up.ingest import INPUTS, ingest
 
 
-class IngestionTests(unittest.TestCase):
+class SyntheticInputs(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -21,6 +21,8 @@ class IngestionTests(unittest.TestCase):
     def write(self, table, content):
         (self.root / INPUTS[table]).write_text(content, encoding="utf-8")
 
+
+class IngestionTests(SyntheticInputs):
     def test_repeatable_refresh_and_rollback(self):
         ingest(self.root, self.db)
         ingest(self.root, self.db)

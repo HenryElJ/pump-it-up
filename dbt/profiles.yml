@@ -1,0 +1,8 @@
+pump_it_up:
+  target: local
+  outputs:
+    local:
+      type: duckdb
+      path: "{{ env_var('PUMPS_DB', '../data/derived/pumps.duckdb') }}"
+      schema: analytics
+      threads: 1

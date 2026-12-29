@@ -1,0 +1,49 @@
+version: 2
+
+sources:
+  - name: raw
+    schema: raw
+    tables:
+      - name: train_features
+      - name: train_labels
+      - name: test_features
+
+models:
+  - name: stg_train_features
+    columns:
+      - name: id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_train_labels')
+                field: id
+  - name: stg_train_labels
+    columns:
+      - name: id
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_train_features')
+                field: id
+      - name: status_group
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['functional', 'functional needs repair', 'non functional']
+  - name: stg_test_features
+    columns:
+      - name: id
+        data_tests: [unique, not_null]
+  - name: train
+    columns:
+      - name: id
+        data_tests: [unique, not_null]
+  - name: test_features
+    columns:
+      - name: id
+        data_tests: [unique, not_null]

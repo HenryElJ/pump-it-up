@@ -1,4 +1,20 @@
+# macOS
+.DS_Store
 
-/data/
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
 
+# Jupyter
+.ipynb_checkpoints/
+
+# Competition data
 /data/
+/submissions/
+/models/
+
+# Credentials
+.env
+.env.*

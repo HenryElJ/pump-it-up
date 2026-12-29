@@ -410,6 +410,98 @@ share local infrastructure and survey practices, and their training sets
 overlap. The paired differences describe this snapshot. Geographic robustness
 needs a separate validation protocol.
 
+## Feature engineering with paired LightGBM folds
+
+The clean LightGBM benchmark at `7c7ae2f` reached **79.48% accuracy** in
+**58.1 seconds** of summed fitting. Each feature study first reruns the
+unchanged 39-predictor reference to get paired scores on the current snapshot.
+Verify the five reference steps against the original LightGBM run before
+interpreting the changes. Record snapshot or environment differences if the
+reference shifts. This increment has synthetic verification only until
+private access is approved.
+
+Keep prediction time explicit. The [DrivenData data dictionary](https://www.drivendata.org/competitions/7/pump-it-up-data-mining-the-water-table/page/25/)
+lists quantity and its grouping as competition inputs. The documentation
+does not establish that the water assessment precedes the condition label.
+The earlier development analysis found that 96.9% of points marked dry were
+non-functional. That association might depend on a concurrent inspection.
+Use the competition inputs as supplied for the reference. For pre-visit
+triage, confirm collection timestamps with the provider before relying on
+inspection fields. The withdrawal check below addresses one specific risk.
+Water quality, survey dates and other contemporaneous observations still
+need their own availability evidence.
+
+### Reproduce a development comparison
+
+From an activated project environment, after private approval, run one of
+these alternatives. Every invocation includes a fresh reference, fits folds
+sequentially and retains only aggregate statistics and run configuration.
+
+```sh
+make features GROUPS="construction calendar"   # reference + two separate trials
+make features                                  # reference + all ten single groups
+make features COMBINE=1                        # same screen, then at most one joint trial
+```
+
+All fits use the existing two-worker LightGBM implementation, fixed 100 rounds,
+31 leaves, learning rate 0.1, 127 bins and seed 42. There is no parameter
+search. The sorted-ID 80/20 split and five shuffled stratified development
+folds are computed once and reused. The sealed 20% and competition test
+features do not enter these comparisons.
+
+### What changes in each single run
+
+[WaterPointFeatures](src/pump_it_up/features.py) runs before the existing
+native categorical conversion in each cloned scikit-learn pipeline. It
+keeps row keys aligned, excludes ID and label, and validates predictor names
+against the training schema. The following rules implement hypotheses raised
+by the [EDA](notebooks/01_development_eda.ipynb). The screening thresholds
+are fixed for this comparison. Rows are never discarded.
+
+| Group | Changes and rationale |
+| --- | --- |
+| `construction` | Keep whole years from 1900 through the recording year. Mask unverifiable years and add estimated age at recording. Distinguish missing or zero years from other invalid or unverifiable values. Future dates cannot yield negative ages. |
+| `calendar` | Replace the exact entry date with year, month, weekday and a missing/invalid flag. Test whether broader campaign timing generalizes across dates. Entry day is a proxy for survey timing. |
+| `spatial` | Reuse the EDA window of 29–41° E and 12–0.5° S. Flag failed or incomplete pairs, mask both coordinates there and add a quarter-degree cell for valid pairs. Floor both axes, including negative latitudes. The box is a screen, not an administrative boundary. |
+| `zeros` | Retain population, amount_tsh, gps_height and num_private unchanged. Add separate zero and null flags per field. A free service, low elevation or zero count can be genuine. |
+| `normalize` | Case-fold, trim, collapse whitespace and map empty text to null in the five text fields below. Retain marker words because their meaning varies. |
+| `rare` | Pool non-null levels occurring fewer than ten times in the training fold into `__RARE__`. This tests whether names with little support add noise. |
+| `frequency` | Append one relative training-fold count per text field while retaining its original category. Assign zero for unseen values and preserve nulls for missing inputs. |
+| `redundancy` | Drop recorded_by, quantity_group, payment_type, quality_group, source_class, extraction_type_group and region_code. Keep the more specific descriptors. This tests redundancy as a group without assuming mappings are bijections. |
+| `interactions` | Add source_type × water_point_type and management × payment as joint categories. The hardware can depend on the water source and the collection arrangement on the operator. Missing components leave the pair missing. |
+| `no_quantity` | Remove quantity, quantity_group and amount_tsh together to check dependence on recorded water availability, including static head. Keep this sensitivity run separate from the accuracy screen. |
+
+The five text fields are funder, installer, water_point_name, scheme_name
+and subvillage. Only rarity, relative counts and native category dictionaries
+learn from other rows. Each uses training-fold features exclusively. Counts
+exclude missing values and frequencies divide by all training rows. An
+unseen category maps to missing in the native vocabulary unless the training
+fold learned a pooled rare level. Combining groups normalizes first, computes
+frequencies before pooling and then applies native categoricals. The remaining
+rules use fixed within-row calculations. The date parser treats invalid
+calendar dates as missing in the transformer. DuckDB's upstream strict casts
+can reject malformed raw values before they reach Python.
+
+### Reading paired results
+
+Filter the local MLflow experiment by `reference_run`. The reference points
+to itself. Compare `fold.delta_accuracy_pp` at steps 1–5 with the corresponding
+reference. Positive means the candidate gained percentage points. The same
+paired differences are recorded for macro F1, balanced accuracy and class
+precision and recall. Review `mean.feature_count` (input columns after the
+feature step), `total.fit_seconds`, `total.elapsed_seconds`, warnings and
+the pooled confusion matrix. Keep the 58.1-second historical time for context.
+Use the new reference for cost comparisons because machine load varies.
+
+By default, results stop at single groups. With `COMBINE=1`, evaluate a
+single combined pipeline only after all requested single trials finish and
+at least two groups improve mean accuracy, win at least three folds each,
+and maintain or improve both mean macro F1 and mean repair recall. Exclude
+`no_quantity` from combinations. Interactions between winners can erase
+individual gains. The repeated development comparisons are a selection
+screen, with overlapping training sets and no claim of statistical
+significance. Keep regional robustness separate and the holdout sealed.
+
 ## Next experiments
 
 Compare future candidates on the same development folds. Separately test

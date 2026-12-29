@@ -30,3 +30,9 @@ mlflow-ui:
 	$(PYTHON) -m mlflow ui --host 127.0.0.1 --port $(MLFLOW_PORT) \
 		--backend-store-uri "sqlite:///$(CURDIR)/data/derived/mlflow/tracking.db" \
 		--no-serve-artifacts --default-artifact-root "file://$(CURDIR)/data/derived/mlflow/artifacts"
+
+.PHONY: features
+GROUPS ?=
+COMBINE ?= 0
+features:
+	$(PYTHON) -m src.pump_it_up.train --features $(GROUPS) $(if $(filter 1,$(COMBINE)),--combine)

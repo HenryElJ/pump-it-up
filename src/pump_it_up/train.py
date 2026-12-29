@@ -14,6 +14,7 @@ from .baseline import (
 )
 from .boosting import BOOSTERS, CPU_WORKERS, native_pipeline
 from .eda import load_development, SEED, TARGET
+from .features import GROUPS, RARE_MIN, TEXT
 
 EXPERIMENT = "water-point-baselines"
 STORE = Path("data/derived/mlflow")
@@ -82,7 +83,25 @@ def preprocessing(name):
     }
 
 
-def train(database, directory=STORE, models=DEFAULT_MODELS):
+def qualifies(results):
+    """Fixed development-only screen; a measured gain is not a significance test."""
+    return (
+        results["delta_accuracy_pp"].mean() > 0
+        and results["delta_accuracy_pp"].gt(0).sum() >= 3
+        and results["delta_macro_f1_pp"].mean() >= 0
+        and results["delta_recall_functional_needs_repair_pp"].mean() >= 0
+    )
+
+
+def train(database, directory=STORE, models=DEFAULT_MODELS, *, groups=None, combine=False):
+    if groups is not None:
+        if models != DEFAULT_MODELS or not groups or set(groups) - set(GROUPS):
+            raise ValueError("Select known feature groups for the fixed LightGBM comparison")
+        if len(set(groups)) != len(groups):
+            raise ValueError("Select each feature group once")
+        models = ("lightgbm",)
+    elif combine:
+        raise ValueError("Combining requires individual feature trials")
     selected = select_models(models)
     frame = load_development(database, verify_staged=False)
     features = predictors(frame)
@@ -91,29 +110,50 @@ def train(database, directory=STORE, models=DEFAULT_MODELS):
     client, experiment_id = local_client(directory)
     params = metadata(models)
     packages = {dist.name: dist.version for dist in distributions()}
-    for name, estimator in selected.items():
-        run = client.create_run(experiment_id, run_name=name)
+    reference = None
+    reference_id = None
+    if groups is not None:
+        params["command"] = "make features GROUPS='" + " ".join(groups) + "'" + (" COMBINE=1" if combine else "")
+
+    def run_candidate(name, estimator, changes=None):
+        title = name if changes is None else "lightgbm_" + ("+".join(changes) or "reference")
+        run = client.create_run(experiment_id, run_name=title)
         run_id = run.info.run_id
         try:
             start = perf_counter()
-            print(f"{name} {run_id} starting {len(folds)} folds", flush=True)
-            pipeline = (native_pipeline(name, features, estimator) if name in BOOSTERS
+            print(f"{title} {run_id} starting {len(folds)} folds", flush=True)
+            pipeline = (native_pipeline(name, features, estimator, groups=changes) if name in BOOSTERS
                         else build_pipeline(features, estimator))
             configuration = {
                 **params, **preprocessing(name), "model": type(estimator).__name__,
                 **estimator.get_params(),
             }
+            if changes is not None:
+                configuration["feature_groups"] = ",".join(changes) or "reference"
+                configuration["reference_run"] = reference_id or run_id
+                if "calendar" in changes:
+                    configuration["date_recorded"] = "calendar year, month, weekday, invalid flag"
+                if "normalize" in changes:
+                    configuration["placeholders"] = "normalize spacing and case, blank to missing"
+                if "rare" in changes:
+                    configuration["minimum_level_count"] = RARE_MIN
+                if {"rare", "normalize", "frequency"}.intersection(changes):
+                    configuration["text_columns"] = ",".join(TEXT)
             for key, value in configuration.items():
                 client.log_param(run_id, key, str(value))
             client.log_dict(run_id, packages, "versions.json")
 
             def record_fold(step, metrics):
+                if reference is not None:
+                    # Append paired scores to this fold's summary before aggregation.
+                    for key, value in reference.iloc[step - 1].items():
+                        metrics[f"delta_{key}_pp"] = 100 * (metrics[key] - value)
                 for key, value in metrics.items():
                     client.log_metric(run_id, f"fold.{key}", value, step=step)
                 client.log_metric(run_id, "fold.elapsed_seconds", perf_counter() - start, step=step)
                 client.log_metric(run_id, "completed_folds", step, step=step)
                 print(
-                    f"{name} fold {step}/{len(folds)} accuracy={metrics['accuracy']:.4f} "
+                    f"{title} fold {step}/{len(folds)} accuracy={metrics['accuracy']:.4f} "
                     f"fit={metrics['fit_seconds']:.2f}s elapsed={perf_counter() - start:.2f}s",
                     flush=True,
                 )
@@ -132,7 +172,7 @@ def train(database, directory=STORE, models=DEFAULT_MODELS):
                 "predicted_columns": list(LABELS),
                 "counts": matrix.tolist(),
             }, "confusion_matrix.json")
-            print(name, run_id, summary.to_string(), matrix, sep="\n", flush=True)
+            print(title, run_id, summary.to_string(), matrix, sep="\n", flush=True)
         except (KeyboardInterrupt, SystemExit):
             client.set_terminated(run_id, status="KILLED")
             raise
@@ -140,6 +180,23 @@ def train(database, directory=STORE, models=DEFAULT_MODELS):
             client.set_terminated(run_id, status="FAILED")
             raise
         client.set_terminated(run_id)
+        return run_id, results
+
+    if groups is None:
+        for name, estimator in selected.items():
+            run_candidate(name, estimator)
+        return
+
+    estimator = selected["lightgbm"]
+    reference_id, reference = run_candidate("lightgbm", estimator, ())
+    reference = reference.filter(regex="^(accuracy|balanced_accuracy|macro_f1|precision_.+|recall_.+)$")
+    winners = []
+    for group in groups:
+        _, results = run_candidate("lightgbm", estimator, (group,))
+        if group != "no_quantity" and qualifies(results):
+            winners.append(group)
+    if combine and len(winners) >= 2:
+        run_candidate("lightgbm", estimator, tuple(winners))
 
 
 def interrupt_training(signum, frame):
@@ -149,6 +206,13 @@ def interrupt_training(signum, frame):
 if __name__ == "__main__":
     signal.signal(signal.SIGTERM, interrupt_training)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--models", nargs="+", choices=[*candidates(), *BOOSTERS], default=DEFAULT_MODELS)
+    choice = parser.add_mutually_exclusive_group()
+    choice.add_argument("--models", nargs="+", choices=[*candidates(), *BOOSTERS], default=DEFAULT_MODELS)
+    choice.add_argument("--features", nargs="*", choices=GROUPS, help="LightGBM reference then single groups")
+    parser.add_argument("--combine", action="store_true", help="Also test jointly qualifying feature groups")
     args = parser.parse_args()
-    train(Path(os.environ.get("PUMPS_DB", "data/derived/pumps.duckdb")), models=args.models)
+    groups = GROUPS if args.features == [] else args.features
+    if args.combine and groups is None:
+        parser.error("--combine requires --features")
+    train(Path(os.environ.get("PUMPS_DB", "data/derived/pumps.duckdb")), models=args.models,
+          groups=groups, combine=args.combine)

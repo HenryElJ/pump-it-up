@@ -114,13 +114,15 @@ def evaluate(pipeline, features, target, folds, *, on_fold=None):
         predicted = model.predict(features.iloc[valid])
         actual = target.iloc[valid]
         matrix += confusion_matrix(actual, predicted, labels=LABELS)
-        del model  # Release the fitted trees before the next fold starts.
         results.append({
             **scores(actual, predicted),
             "fit_seconds": elapsed,
             "fit_warnings": len(caught),
             "convergence_warnings": sum(issubclass(w.category, ConvergenceWarning) for w in caught),
         })
+        if "features" in model.named_steps:
+            results[-1]["feature_count"] = model["preprocess"].n_features_in_
+        del model  # Release the fitted trees before the next fold starts.
         if on_fold is not None:
             on_fold(step, results[-1])
     return pd.DataFrame(results), matrix

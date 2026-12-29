@@ -47,21 +47,25 @@ BOOSTERS = {"catboost": catboost, "lightgbm": lightgbm, "xgboost": xgboost}
 class NativeFrame(TransformerMixin, BaseEstimator):
     """CatBoost accepts strings. The histogram boosters need fold-local category codes."""
 
-    def __init__(self, categorical, *, strings=False):
-        self.categorical = categorical
+    def __init__(self, *, strings=False):
         self.strings = strings
 
     def fit(self, X, y=None):
+        # Infer types from the transformed training fold, including any added columns.
+        columns = predictors(X)
+        self.n_features_in_ = columns.shape[1]
+        numeric = columns.select_dtypes(include="number").columns
+        self.categorical_ = [col for col in columns if col not in numeric]
         self.levels_ = {}
         if not self.strings:
-            for column in self.categorical:
+            for column in self.categorical_:
                 self.levels_[column] = pd.CategoricalDtype(X[column].astype("string").dropna().unique())
         return self
 
     def transform(self, X):
         frame = predictors(X)
         for column in frame:
-            if column not in self.categorical:
+            if column not in self.categorical_:
                 frame[column] = X[column].astype("float32")
             elif self.strings:
                 frame[column] = X[column].astype("string").fillna("__MISSING__").astype(object)
@@ -99,11 +103,13 @@ class NativeClassifier(ClassifierMixin, BaseEstimator):
         return labels
 
 
-def native_pipeline(name, features, estimator):
-    columns = predictors(features)
-    numeric = columns.select_dtypes(include="number").columns
-    categorical = [col for col in columns if col not in numeric]
-    return Pipeline([
-        ("preprocess", NativeFrame(categorical, strings=name == "catboost")),
+def native_pipeline(name, features, estimator, *, groups=None):
+    steps = []
+    if groups is not None:
+        from .features import WaterPointFeatures
+
+        steps.append(("features", WaterPointFeatures(groups)))
+    return Pipeline(steps + [
+        ("preprocess", NativeFrame(strings=name == "catboost")),
         ("classifier", NativeClassifier(estimator, name)),
     ])

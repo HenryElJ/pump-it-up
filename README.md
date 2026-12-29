@@ -93,13 +93,53 @@ output, database files and predictions.
   encoding, frequency calculations and feature selection inside each
   cross-validation training fold to keep validation statistics out of fitting.
 
-### Synthetic verification
+### Verification
 
 On Intel macOS 14.8.9 with Python 3.13.3, DuckDB 1.5.5, dbt Core 1.12.3
-and dbt-duckdb 1.11.0, `make test` passed three Python tests. The embedded
+and dbt-duckdb 1.11.0, `make test` passed six Python tests. The embedded
 build created five views and passed all 16 dbt tests. Synthetic assertions
 cover shuffled labels, missing population, a leading-zero code, boolean
-conversion and target isolation. Private CSV compatibility remains unverified.
+conversion and target isolation. The private ingestion also succeeded.
+The subsequent real-data dbt build created all five views and passed all 16 checks.
+
+## Exploratory analysis
+
+Open [the development notebook](notebooks/01_development_eda.ipynb) in
+JupyterLab from the repository root with the approved project environment.
+
+```sh
+source .venv/bin/activate
+make test
+python -m jupyter lab notebooks/01_development_eda.ipynb
+```
+
+With private access approved, choose **Restart Kernel and Run All Cells**.
+The notebook uses the existing snapshot at `data/derived/pumps.duckdb`
+read-only. Close any writer first. It needs no ingestion refresh or external
+downloads. Keep figures local, clear all outputs before saving for review,
+and stage only the clean notebook. No derived dataset is written.
+
+1. Force every staged train and test expression to evaluate with
+   `count(COLUMNS(*))`. Row counts alone can skip strict casts. This is
+   an integrity check only. Test values never enter the development frame.
+2. Read only IDs and labels from `analytics.train`. Sort by string ID, then
+   use scikit-learn stratification with seed 42 and a 20% holdout. Reuse
+   `split_ids` in [eda.py](src/pump_it_up/eda.py) with the same snapshot
+   and versions for the baseline. A changed ID set or labels can change
+   membership. Only development keys join back to retrieve predictors.
+3. Inspect aggregate distributions, candidate placeholders, rare levels,
+   numeric tails, redundancy, class relationships, coarse geographic bins
+   and date consistency. Thresholds highlight questions for validation.
+   They do not change the stored inputs or fit a transformation.
+4. Compare future candidates on identical development folds. Check whether
+   repeated sites, survey dates or regional patterns inflate random-fold
+   scores. Confirm predictors are available at prediction time. Keep learned
+   processing inside folds and reserve the holdout for final evaluation.
+
+The notebook ran from fresh kernels on a synthetic fixture and the authorized
+private snapshot. Both staged cast checks passed. To reproduce the synthetic
+checks alone, run `make test`. The EDA tests use temporary DuckDB views and
+cover split stability, deferred invalid casts and summary functions.
 
 ## Next increments
 
@@ -116,11 +156,9 @@ of Git and CI artifacts.
 
 ## Modeling roadmap
 
-1. **Split labeled rows.** Reserve a stratified 20% holdout
-   with seed 42 for a final check before exploring the development set.
-2. **Explore the development set.** Use `notebooks/` to examine class balance,
-   missing values, categorical cardinality and possible duplicate records.
-   Keep related records together across splits if duplicates could leak.
+1. **Reuse the split.** Keep the stratified 20% holdout sealed for final evaluation.
+2. **Design validation.** Check repeated records and spatial clusters within
+   development before choosing grouping rules for cross-validation.
 3. **Establish a baseline.** Compare a majority-class predictor with logistic
    regression on the same five stratified folds shuffled with seed 42.
    Fit numeric median imputation and scaling plus categorical missing-value

@@ -154,8 +154,16 @@ make mlflow-ui
 ```
 
 Open [the local dashboard](http://127.0.0.1:5050) and select
-`water-point-baselines`. Each invocation creates a majority run and a logistic
-run. The client writes directly to SQLite at `data/derived/mlflow/tracking.db`
+`water-point-baselines`. By default `make train` runs `majority` and `logistic`.
+To run only the three additional candidates after approval, use
+
+```sh
+make train MODELS="logistic_balanced forest forest_balanced"
+```
+
+The same selection works with `python -m src.pump_it_up.train --models`
+followed by space-separated candidate names. Supply each name once.
+Each selected model gets its own run. The client writes directly to SQLite at `data/derived/mlflow/tracking.db`
 and a local `artifacts/` directory beside it. Training runs independently of
 the dashboard. Use the same checkout path because MLflow stores absolute
 artifact URIs. The UI binds to loopback and serves local experiments only.
@@ -169,11 +177,11 @@ Each model sees the same five shuffled, stratified development folds, also
 seeded with 42. Every fold gets a fresh clone of the entire pipeline.
 The holdout remains reserved for one evaluation after model selection.
 
-[Both pipelines](src/pump_it_up/baseline.py) exclude the ID and label. The
+[All pipelines](src/pump_it_up/baseline.py) exclude the ID and label. The
 majority classifier establishes the accuracy available from class frequencies
 alone. Multinomial logistic regression uses L2 regularization, LBFGS, C=1
 and a 1,000-iteration cap. The three-class objective follows from the solver
-and the label count. The comparison uses the same preprocessing for both,
+and the label count. The comparison uses the same preprocessing for every model,
 so majority fit times include transformation costs.
 
 - Fit numeric medians and standardization on the training fold. Keep observed
@@ -184,6 +192,29 @@ so majority fit times include transformation costs.
   campaigns. They cannot extrapolate a time trend. Construction year stays
   numeric, including its zero marker. These choices give a starting point for
   later controlled comparisons.
+
+### Controlled comparisons
+
+`logistic_balanced` clones the original logistic estimator and changes only
+`class_weight`. The two forests use 100 trees, a square-root feature sample
+per split, seed 42 and one worker. `forest_balanced` changes the same single
+parameter relative to `forest`. In each balanced fit scikit-learn computes
+inverse-frequency weights from that fold's training labels. Validation metrics
+remain unweighted. No rows are resampled to rebalance labels.
+
+Each candidate uses the shared sparse pipeline. One worker bounds parallel
+tree construction on the Intel Mac. Folds run sequentially and release their
+fitted trees after scoring. Fully grown trees can still consume substantial
+memory on high-cardinality data. `total.fit_seconds` includes preprocessing
+and excludes prediction and tracking overhead. `total.fit_warnings` counts
+captured fit warnings, including convergence warnings.
+
+Compare only finished clean runs on the same snapshot with matching sort,
+partition, CV settings, seed and preprocessing. Align `fold.accuracy` by
+MLflow step 1–5. Subtract the corresponding clean logistic accuracy from
+each candidate accuracy and multiply by 100 for percentage points. Check
+repair precision alongside recall to quantify false repair alerts.
+Keep geographic splits in a separate comparison.
 
 ### Reading a run
 

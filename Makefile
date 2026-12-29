@@ -21,9 +21,10 @@ test-dbt:
 
 .PHONY: train mlflow-ui
 MLFLOW_PORT ?= 5050
+MODELS ?=
 export MLFLOW_ENABLE_TELEMETRY = false
 train:
-	$(PYTHON) -m src.pump_it_up.train
+	$(PYTHON) -m src.pump_it_up.train $(if $(strip $(MODELS)),--models $(MODELS))
 
 mlflow-ui:
 	$(PYTHON) -m mlflow ui --host 127.0.0.1 --port $(MLFLOW_PORT) \

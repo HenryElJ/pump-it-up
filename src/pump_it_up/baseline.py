@@ -98,13 +98,13 @@ def scores(actual, predicted):
     return metrics
 
 
-def evaluate(pipeline, features, target, folds):
+def evaluate(pipeline, features, target, folds, *, on_fold=None):
     """Return only fold summaries and a pooled matrix, never row predictions."""
     if not features.index.equals(target.index) or not features.index.is_unique:
         raise ValueError("Expected matched unique development keys")
     matrix = np.zeros((len(LABELS), len(LABELS)), dtype=int)
     results = []
-    for train, valid in folds:
+    for step, (train, valid) in enumerate(folds, start=1):
         model = clone(pipeline)
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always", ConvergenceWarning)
@@ -121,4 +121,6 @@ def evaluate(pipeline, features, target, folds):
             "fit_warnings": len(caught),
             "convergence_warnings": sum(issubclass(w.category, ConvergenceWarning) for w in caught),
         })
+        if on_fold is not None:
+            on_fold(step, results[-1])
     return pd.DataFrame(results), matrix

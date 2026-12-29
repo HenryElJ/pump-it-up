@@ -181,8 +181,8 @@ The holdout remains reserved for one evaluation after model selection.
 majority classifier establishes the accuracy available from class frequencies
 alone. Multinomial logistic regression uses L2 regularization, LBFGS, C=1
 and a 1,000-iteration cap. The three-class objective follows from the solver
-and the label count. The comparison uses the same preprocessing for every model,
-so majority fit times include transformation costs.
+and the label count. The original five candidates share the following
+preprocessing, so majority fit times include transformation costs.
 
 - Fit numeric medians and standardization on the training fold. Keep observed
   zeroes and placeholder strings because their meaning varies by field.
@@ -292,13 +292,123 @@ measurements and can vary with CPU load and memory pressure.
 
 On the 8 GB Intel Mac, fitting 100 full trees on the wide sparse input was
 costly even with one worker. The balanced forest was stopped by request
-after more than an hour. MLflow marks it `KILLED`. The current evaluator
-writes fold scores only after all folds finish, so no partial scores or
-reliable total fit time are available. Exclude it from rankings and draw
-no conclusion about weighting forests. The next comparison should record
-progress and elapsed time as each fold finishes.
+after more than an hour. MLflow marks it `KILLED`. That run predates incremental
+logging, so it has no partial scores or reliable total fit time. Exclude it
+from rankings and draw no conclusion about weighting forests.
+
+### Gradient boosting on the 8 GB Intel Mac
+
+The project pins CatBoost 1.2.10, LightGBM 4.7.0 and XGBoost 3.5.0. Wheel
+resolution, imports and synthetic fits were checked on Intel macOS 14.8.9
+and Python 3.13.3. LightGBM and XGBoost use the existing Intel OpenMP
+runtime (`libomp`). Candidates and folds run sequentially. Each booster uses two CPU workers,
+100 boosting rounds, learning rate 0.1 and seed 42. Run CatBoost first.
+Use these commands only after private training approval.
+
+```sh
+source .venv/bin/activate
+make train MODELS=catboost
+make train MODELS=lightgbm
+make train MODELS=xgboost
+```
+
+[Native pipelines](src/pump_it_up/boosting.py) keep the original predictor
+set, development partition, shuffled stratified folds and scoring functions.
+All three retain numeric missing values and use unscaled float32 numbers.
+Booleans, text and dates remain categorical. Marker strings and zeros stay
+as observed. Each fold fits a fresh pipeline without validation-based stopping.
+
+| Candidate | Initial limits | How categories are handled |
+| --- | --- | --- |
+| CatBoost | Depth 6, single-field categorical statistics, file writing disabled | Missing entries become `__MISSING__`. Native string categories and unseen values go directly to the fitted classifier. |
+| LightGBM | 31 leaves, 127 numeric bins, deterministic column-wise construction | Unordered pandas categories use levels learned from the training fold. Unknowns become missing. |
+| XGBoost | Histogram trees, depth 5, 128 bins | Native pandas categories use the same fold-local vocabulary rule. The fold's class labels are mapped to consecutive integers and restored before scoring. |
+
+These limits reduce parallel memory use and avoid a large one-hot matrix.
+High-cardinality features still have a cost. Compare each complete pipeline
+against the four finished benchmarks above. Both the estimator and categorical
+representation change, so score differences cannot isolate the effect of
+the tree algorithm alone.
+
+### Monitoring and interruptions
+
+The terminal shows the run ID, fold number, accuracy, pipeline fit time and
+elapsed time. MLflow saves each completed fold's metrics immediately, then
+updates `completed_folds`. `fold.fit_seconds` measures fitting including
+preprocessing. `fold.elapsed_seconds` is cumulative wall time through scoring
+and metric writes. `total.fit_seconds` remains comparable to the prior runs.
+`total.elapsed_seconds` covers the candidate through the last fold log,
+excluding final summary logging and the shared data load.
+
+A handled Ctrl-C or SIGTERM marks the active run `KILLED` and preserves
+completed steps. A hard kill can leave a stale active run. Compare only
+`FINISHED` runs with five complete steps. Check `dirty_tree=False`, revision,
+versions and the paired validation steps before interpreting differences.
+Keep grouped validation in its own report.
 
 Use `make mlflow-ui MLFLOW_PORT=5051` if port 5050 is busy.
+
+### Gradient boosting results
+
+All three candidates finished from clean commit `7c7ae2f`, the two-worker
+update to `5a4467d`. Each ran alone with five sequential folds. MLflow
+recorded `cpu_workers=2`, the corresponding native worker setting, five
+completed steps and zero captured fit warnings per booster. No run reached
+the 30-minute process limit. The holdout and competition test features
+remained sealed.
+
+The comparison uses the same 47,520 development rows and shuffled stratified
+folds as the clean earlier runs. Scores and class recalls are fold means in
+percent. F, R and N denote functional, functional needs repair and non
+functional. Fit seconds sum the five pipeline fits, including transformations.
+
+| Candidate | Accuracy | Macro F1 | Balanced accuracy | F recall | R recall | N recall | R precision | Fit seconds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Majority | 54.31 | 23.46 | 33.33 | 100.00 | 0.00 | 0.00 | 0.00 | 10.6 |
+| Logistic | 78.51 | 66.01 | 63.65 | 87.75 | 28.23 | 74.97 | 55.08 | 135.1 |
+| Balanced logistic | 75.97 | 67.00 | 69.45 | 79.18 | 53.47 | 75.71 | 35.88 | 113.9 |
+| Random forest | 80.58 | 68.82 | 66.39 | 89.24 | 32.48 | 77.44 | 57.31 | 2,288.3 |
+| CatBoost | 77.59 | 61.77 | 59.44 | 90.85 | 17.17 | 70.29 | 62.42 | 322.4 |
+| LightGBM | 79.48 | 67.77 | 65.77 | 87.58 | 32.86 | 76.87 | 52.03 | 58.1 |
+| XGBoost | 75.58 | 58.70 | 56.31 | 94.95 | 14.16 | 59.82 | 71.53 | 133.8 |
+
+The following pairs show **validation accuracy (%) / cumulative seconds**
+at each completed fold. Process time also includes interpreter startup,
+data loading and final reporting. The 30-minute limit applied separately to
+each process.
+
+| Candidate | Fold 1 | Fold 2 | Fold 3 | Fold 4 | Fold 5 | Process time |
+| --- | --- | --- | --- | --- | --- | --- |
+| CatBoost | 77.86 / 47.7 | 78.00 / 180.6 | 77.61 / 239.5 | 77.74 / 280.0 | 76.77 / 330.1 | 5m 46s |
+| LightGBM | 79.35 / 12.9 | 79.99 / 24.7 | 79.55 / 36.1 | 79.44 / 47.7 | 79.10 / 65.5 | 1m 24s |
+| XGBoost | 75.66 / 27.5 | 75.98 / 58.3 | 75.52 / 78.0 | 75.39 / 112.1 | 75.36 / 140.1 | 2m 44s |
+
+**Keep the forest as the accuracy benchmark and LightGBM as the fast
+benchmark.** LightGBM gained 0.97 percentage points over logistic regression
+and reduced fit time by 57%. It beat logistic on each paired fold by 0.70
+to 1.37 points. It trailed the forest on every fold by 0.87 to 1.49 points,
+averaging a 1.10-point gap, while using about one thirty-ninth of the fit
+time. These are observed costs on this machine. Worker counts, preprocessing
+and system load differ across runs. No single factor explains the timing
+differences.
+
+| Candidate | True F → F / R / N | True R → F / R / N | True N → F / R / N |
+| --- | --- | --- | --- |
+| CatBoost | 23446 / 246 / 2115 | 2251 / 593 / 610 | 5313 / 112 / 12834 |
+| LightGBM | 22601 / 727 / 2479 | 1768 / 1135 / 551 | 3903 / 321 / 14035 |
+| XGBoost | 24504 / 111 / 1192 | 2569 / 489 / 396 | 7252 / 84 / 10923 |
+
+LightGBM found 13 more repair cases than the forest while generating 210
+more false repair alerts. Balanced logistic regression still led repair
+recall and balanced accuracy. XGBoost had the highest repair precision among
+the boosters but detected only 489 of 3,454 repair cases. It classified
+7,252 non-functional points as functional. CatBoost missed 2,861 repair cases
+and took over five times as long to fit as LightGBM.
+
+These fixed, untuned configurations compare full pipelines. Random folds can
+share local infrastructure and survey practices, and their training sets
+overlap. The paired differences describe this snapshot. Geographic robustness
+needs a separate validation protocol.
 
 ## Next experiments
 

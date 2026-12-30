@@ -753,12 +753,84 @@ do not establish statistical significance or performance in unseen regions.
 The holdout and competition test features remain sealed. No four-group
 pipeline, geographic validation or tuning was run.
 
+## Geographic validation
+
+**Competition-oriented stratified validation stays primary.** The secondary
+question is how well the same pipelines classify water points in regions
+absent from training. The approved scope for implementation covers synthetic
+verification. Private fitting needs a separate approval after the local commit.
+
+### Fixed protocol
+
+- Reuse the same sorted development keys and sealed 20% holdout. Compute
+  one set of five `StratifiedGroupKFold` splits with `shuffle=True` and seed
+  42. Every candidate reuses those positions. The original stratified
+  splitter and feature-study targets continue to use their existing protocol.
+- Use `region` as the grouping key. Trim outer whitespace, collapse repeated
+  whitespace and case-fold only the grouping key. Reject incomplete names,
+  fewer than five regions, key mismatches, lost training classes or
+  incomplete partitions. Before fitting, assert zero train/validation region
+  overlap and one validation appearance per development row and region.
+- Keep region as a predictor to preserve the original input contract. A new
+  region category becomes missing under the training fold's native category
+  vocabulary. Other geographic predictors may still identify local patterns.
+  A regional boundary supplies no minimum distance between sites.
+- Fit the same LightGBM pipeline on each training fold with 100 rounds,
+  31 leaves, learning rate 0.1, 127 bins and two CPU workers. Run sequentially
+  in this order: control, text, spatial, text + spatial, then text + spatial
+  + interactions. No construction group, parameter search or final fit.
+
+### Reproduce and inspect
+
+After private approval, use the full original feature-control run ID
+(`9403937b` prefix) from the local tracking store. The runner resolves exactly
+one finished stratified match per configuration, checks settings, packages,
+class support and score histories, and reads aggregate confusion matrices.
+A missing or ambiguous control stops the study before geographic fits.
+
+```sh
+source .venv/bin/activate
+make geographic REFERENCE="$REFERENCE"
+```
+
+Open the experiment named by appending `-geographic` to the baseline experiment.
+Each run links to its own `stratified_run` and to the geographic reference
+via `reference_run`. Inspect `region_folds.json` for sorted region aliases
+assigned to validation, training and validation sizes, class counts and
+fractions in label order, and overlap counts. Integer aliases are local to
+the development snapshot. The artifact contains no row identifiers,
+individual predictions or original region strings. Review `fold.fit_seconds`,
+`total.fit_seconds`, `total.elapsed_seconds`, feature counts, warnings and
+the pooled confusion matrix alongside the scores.
+
+### Interpreting the comparison
+
+- **Mean fold accuracy** (`mean.accuracy`) gives each held-out fold one fifth
+  of the weight. Large regions can make folds uneven, since a whole region
+  stays together even when class proportions become less balanced.
+- **Pooled out-of-fold accuracy** (`pooled.accuracy`) divides the diagonal
+  sum of the pooled matrix by the number of development rows. Equivalently,
+  weight each fold's accuracy by its validation size. Recompute pooled macro
+  F1, balanced accuracy and per-class precision and recall from counts.
+  Averaging the fold-level F1 scores with size weights can give a different
+  answer. Neither accuracy is an equal-region average.
+- Compare each geographic score with the same model's archived stratified
+  counterpart. MLflow `shift.mean_accuracy_pp` and `shift.pooled_accuracy_pp`
+  are geographic minus stratified, in percentage points. Cross-protocol
+  step numbers have different validation rows. Never pair those steps or
+  combine the protocols in one ranking.
+- Within geographic folds, compare spatial versus control and the pair versus
+  text alone. Compare interactions versus the pair. Look for agreement
+  across regions, pooled scores, minority repair recall and computational
+  cost. A protocol-wide decline could reflect changing class mix, regional
+  differences or smaller training sets. Validation in new regions is distinct
+  from forecasting future surveys. The original runs have only aggregate
+  evidence of snapshot identity, so matching support cannot prove key equality.
+
 ## Next experiments
 
-Compare future candidates on the same development folds. Separately test
-generalization to unseen regions with geographic groups kept together. Compare
-models within that grouped protocol because it changes the prediction task.
-Consider fold-local rare-level handling if sparse one-hot encoding is expensive.
+Keep the existing stratified comparisons as the primary development record.
+Review the regional results before considering any additional feature study.
 
 For CI, start with a GitHub Actions pull request job on Python 3.13.
 Run Ruff lint and format checks through a planned `make lint` target and

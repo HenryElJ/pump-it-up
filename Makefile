@@ -36,3 +36,7 @@ GROUPS ?=
 COMBINE ?= 0
 features:
 	$(PYTHON) -m src.pump_it_up.train --features $(GROUPS) $(if $(filter 1,$(COMBINE)),--combine)
+
+.PHONY: paired-features
+paired-features:
+	$(PYTHON) -m src.pump_it_up.train --comparison "$(TRIAL)" --reference-run "$(REFERENCE)"

@@ -171,3 +171,54 @@ class FeatureTests(unittest.TestCase):
                     self.assertEqual(sorted(delta), [1, 2, 3, 4, 5])
                     for step in delta:
                         self.assertAlmostEqual(delta[step], 100 * (trial[step] - base[step]))
+
+    def test_named_comparisons_reuse_the_control(self):
+        expected = {
+            "pair": ("normalize", "spatial"),
+            "interactions": ("normalize", "spatial", "interactions"),
+            "construction": ("normalize", "spatial", "construction"),
+        }
+        self.assertEqual(train.COMPARISONS, expected)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = root / "folds.duckdb"
+            synthetic_database(db)
+            rows = pd.concat([example()] * 6, ignore_index=True)
+            rows["id"] = rows.index.astype(str)
+            with duckdb.connect(str(db)) as con:
+                con.execute("DROP VIEW analytics.stg_test_features")
+                con.register("rows_fixture", rows)
+                con.execute("CREATE TABLE analytics.full_fixture AS SELECT * FROM rows_fixture")
+                con.execute("CREATE OR REPLACE VIEW analytics.train AS SELECT * FROM analytics.full_fixture")
+            store = root / "tracking"
+            metadata = train.metadata(train.DEFAULT_MODELS)
+            metadata["dirty_tree"] = False  # Simulate a clean checkout in the disposable store.
+            with patch.object(train, "metadata", return_value=metadata.copy()):
+                train.train(db, store, groups=("construction",))
+            client, experiment = train.local_client(store)
+            original = client.search_runs([experiment], order_by=["start_time ASC"])
+            reference = original[0]
+            key = reference.info.run_id
+            with self.assertRaisesRegex(ValueError, "reference"):
+                train.train(db, store, comparison="pair", reference_run=original[1].info.run_id)
+            with patch.object(train, "metadata", return_value={**metadata, "seed": 133}):
+                with self.assertRaisesRegex(ValueError, "seed"):
+                    train.train(db, store, comparison="pair", reference_run=key)
+            with patch.object(train, "metadata", side_effect=lambda models: metadata.copy()):
+                for name in expected:
+                    train.train(db, store, comparison=name, reference_run=key)
+            runs = client.search_runs([experiment], order_by=["start_time ASC"])
+            self.assertEqual(len(runs), 5)
+            for item, groups in zip(runs[2:], expected.values(), strict=True):
+                self.assertEqual(item.info.status, "FINISHED")
+                self.assertEqual(item.data.params["feature_groups"], ",".join(groups))
+                self.assertEqual(item.data.params["reference_run"], key)
+                self.assertEqual(item.data.metrics["completed_folds"], 5)
+                for metric in ("accuracy", "macro_f1", "balanced_accuracy", "recall_functional_needs_repair"):
+                    def values(run, column):
+                        return {v.step: v.value for v in client.get_metric_history(run.info.run_id, "fold." + column)}
+                    diffs = values(item, "delta_" + metric + "_pp")
+                    trial = values(item, metric)
+                    base = values(reference, metric)
+                    for step in range(1, 6):
+                        self.assertAlmostEqual(diffs[step], 100 * (trial[step] - base[step]))

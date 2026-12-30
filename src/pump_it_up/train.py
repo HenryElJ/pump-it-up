@@ -1,6 +1,7 @@
 """Log selected paired runs to a private, local MLflow experiment."""
 
 import argparse
+import json
 import os
 import platform
 import signal
@@ -8,6 +9,8 @@ import subprocess
 from importlib.metadata import distributions
 from pathlib import Path
 from time import perf_counter
+
+import pandas as pd
 
 from .baseline import (
     DEFAULT_MODELS, LABELS, build_pipeline, candidates, development_folds, evaluate, predictors,
@@ -93,7 +96,51 @@ def qualifies(results):
     )
 
 
-def train(database, directory=STORE, models=DEFAULT_MODELS, *, groups=None, combine=False):
+# Predeclared follow-up contrasts. Construction is a domain-motivated exception.
+PAIR = ("normalize", "spatial")
+COMPARISONS = {
+    "pair": PAIR,
+    "interactions": (*PAIR, "interactions"),
+    "construction": (*PAIR, "construction"),
+}
+
+
+def reference_scores(client, experiment_id, run_id, expected, versions):
+    """Reuse only aggregate validation scores from a compatible, clean LightGBM control."""
+    run = client.get_run(run_id)
+    params = run.data.params
+    if (run.info.experiment_id != experiment_id or run.info.status != "FINISHED"
+            or params.get("reference_run") != run_id or params.get("feature_groups") != "reference"
+            or params.get("dirty_tree") != "False" or run.data.metrics.get("completed_folds") != 5):
+        raise ValueError("Expected a complete clean feature reference from this experiment")
+    for key, value in expected.items():
+        if key not in {"command", "git_revision"} and params.get(key) != str(value):
+            raise ValueError(f"Reference configuration differs at {key}")
+    historical = json.loads(Path(client.download_artifacts(run_id, "versions.json")).read_text())
+    for key in ("lightgbm", "scikit-learn", "numpy", "pandas", "duckdb"):
+        if historical[key] != versions[key]:
+            raise ValueError(f"Reference version differs for {key}")
+    columns = {}
+    scores = ["accuracy", "macro_f1", "balanced_accuracy"]
+    for label in LABELS:
+        scores.extend([f"{measure}_{label.replace(' ', '_')}" for measure in ("precision", "recall")])
+    for key in scores:
+        history = sorted(client.get_metric_history(run_id, "fold." + key), key=lambda m: m.step)
+        if [m.step for m in history] != list(range(1, 6)):
+            raise ValueError(f"Incomplete or duplicate reference steps for {key}")
+        columns[key] = [m.value for m in history]
+    return pd.DataFrame(columns)
+
+
+def train(database, directory=STORE, models=DEFAULT_MODELS, *, groups=None, combine=False,
+          comparison=None, reference_run=None):
+    if comparison is not None:
+        if (comparison not in COMPARISONS or not reference_run or models != DEFAULT_MODELS
+                or groups is not None or combine):
+            raise ValueError("Choose one named comparison and its paired reference only")
+        models = ("lightgbm",)
+    elif reference_run is not None:
+        raise ValueError("A reference run requires a named comparison")
     if groups is not None:
         if models != DEFAULT_MODELS or not groups or set(groups) - set(GROUPS):
             raise ValueError("Select known feature groups for the fixed LightGBM comparison")
@@ -114,6 +161,15 @@ def train(database, directory=STORE, models=DEFAULT_MODELS, *, groups=None, comb
     reference_id = None
     if groups is not None:
         params["command"] = "make features GROUPS='" + " ".join(groups) + "'" + (" COMBINE=1" if combine else "")
+
+    if comparison is not None:
+        params["command"] = f"make paired-features TRIAL={comparison} REFERENCE={reference_run}"
+        estimator = selected["lightgbm"]
+        reference_id = reference_run
+        reference = reference_scores(client, experiment_id, reference_id, {
+            **params, **preprocessing("lightgbm"), "model": type(estimator).__name__,
+            **estimator.get_params(),
+        }, packages)
 
     def run_candidate(name, estimator, changes=None):
         title = name if changes is None else "lightgbm_" + ("+".join(changes) or "reference")
@@ -182,6 +238,10 @@ def train(database, directory=STORE, models=DEFAULT_MODELS, *, groups=None, comb
         client.set_terminated(run_id)
         return run_id, results
 
+    if comparison is not None:
+        run_candidate("lightgbm", selected["lightgbm"], COMPARISONS[comparison])
+        return
+
     if groups is None:
         for name, estimator in selected.items():
             run_candidate(name, estimator)
@@ -209,10 +269,12 @@ if __name__ == "__main__":
     choice = parser.add_mutually_exclusive_group()
     choice.add_argument("--models", nargs="+", choices=[*candidates(), *BOOSTERS], default=DEFAULT_MODELS)
     choice.add_argument("--features", nargs="*", choices=GROUPS, help="LightGBM reference then single groups")
+    choice.add_argument("--comparison", choices=COMPARISONS)
+    parser.add_argument("--reference-run", help="Finished LightGBM feature reference ID")
     parser.add_argument("--combine", action="store_true", help="Also test jointly qualifying feature groups")
     args = parser.parse_args()
     groups = GROUPS if args.features == [] else args.features
     if args.combine and groups is None:
         parser.error("--combine requires --features")
     train(Path(os.environ.get("PUMPS_DB", "data/derived/pumps.duckdb")), models=args.models,
-          groups=groups, combine=args.combine)
+          groups=groups, combine=args.combine, comparison=args.comparison, reference_run=args.reference_run)

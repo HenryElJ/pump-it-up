@@ -753,12 +753,566 @@ do not establish statistical significance or performance in unseen regions.
 The holdout and competition test features remain sealed. No four-group
 pipeline, geographic validation or tuning was run.
 
+## Geographic validation
+
+**Competition-oriented stratified validation stays primary.** The secondary
+question is how well the same pipelines classify water points in regions
+absent from training. The [development results](#unseen-region-results) below use the approved
+five configurations. Further fitting requires separate approval.
+
+### Fixed protocol
+
+- Reuse the same sorted development keys and sealed 20% holdout. Compute
+  one set of five `StratifiedGroupKFold` splits with `shuffle=True` and seed
+  42. Every candidate reuses those positions. The original stratified
+  splitter and feature-study targets continue to use their existing protocol.
+- Use `region` as the grouping key. Trim outer whitespace, collapse repeated
+  whitespace and case-fold only the grouping key. Reject incomplete names,
+  fewer than five regions, key mismatches, lost training classes or
+  incomplete partitions. Before fitting, assert zero train/validation region
+  overlap and one validation appearance per development row and region.
+- Keep region as a predictor to preserve the original input contract. A new
+  region category becomes missing under the training fold's native category
+  vocabulary. Other geographic predictors may still identify local patterns.
+  A regional boundary supplies no minimum distance between sites.
+- Fit the same LightGBM pipeline on each training fold with 100 rounds,
+  31 leaves, learning rate 0.1, 127 bins and two CPU workers. Run sequentially
+  in this order: control, text, spatial, text + spatial, then text + spatial
+  + interactions. No construction group, parameter search or final fit.
+
+### Reproduce and inspect
+
+After private approval, use the full original feature-control run ID
+(`9403937b` prefix) from the local tracking store. The runner resolves exactly
+one finished stratified match per configuration, checks settings, packages,
+class support and score histories, and reads aggregate confusion matrices.
+A missing or ambiguous control stops the study before geographic fits.
+
+```sh
+source .venv/bin/activate
+make geographic REFERENCE="$REFERENCE"
+```
+
+Open the experiment named by appending `-geographic` to the baseline experiment.
+Each run links to its own `stratified_run` and to the geographic reference
+via `reference_run`. Inspect `region_folds.json` for sorted region aliases
+assigned to validation, training and validation sizes, class counts and
+fractions in label order, and overlap counts. Integer aliases are local to
+the development snapshot. The artifact contains no row identifiers,
+individual predictions or original region strings. Review `fold.fit_seconds`,
+`total.fit_seconds`, `total.elapsed_seconds`, feature counts, warnings and
+the pooled confusion matrix alongside the scores.
+
+### Interpreting the comparison
+
+- **Mean fold accuracy** (`mean.accuracy`) gives each held-out fold one fifth
+  of the weight. Large regions can make folds uneven, since a whole region
+  stays together even when class proportions become less balanced.
+- **Pooled out-of-fold accuracy** (`pooled.accuracy`) divides the diagonal
+  sum of the pooled matrix by the number of development rows. Equivalently,
+  weight each fold's accuracy by its validation size. Recompute pooled macro
+  F1, balanced accuracy and per-class precision and recall from counts.
+  Averaging the fold-level F1 scores with size weights can give a different
+  answer. Neither accuracy is an equal-region average.
+- Compare each geographic score with the same model's archived stratified
+  counterpart. MLflow `shift.mean_accuracy_pp` and `shift.pooled_accuracy_pp`
+  are geographic minus stratified, in percentage points. Cross-protocol
+  step numbers have different validation rows. Never pair those steps or
+  combine the protocols in one ranking.
+- Within geographic folds, compare spatial versus control and the pair versus
+  text alone. Compare interactions versus the pair. Look for agreement
+  across regions, pooled scores, minority repair recall and computational
+  cost. A protocol-wide decline could reflect changing class mix, regional
+  differences or smaller training sets. Validation in new regions is distinct
+  from forecasting future surveys. The original runs have only aggregate
+  evidence of snapshot identity, so matching support cannot prove key equality.
+
+### Unseen-region results
+
+**The largest observed change was the loss of repair detection.** Every
+pipeline lost over nine percentage points of pooled accuracy when entire
+regions were withheld. The strongest geographic accuracy was 70.41%, yet that
+pipeline identified just **one of 3,454** points needing repair. Spatial
+features gave a small, fairly consistent gain. Interactions helped mainly
+in the first two folds. Keep the primary stratified study for competition
+comparisons and track this result as a separate transfer risk.
+
+#### Scope and isolation
+
+Five clean LightGBM runs at `3c1edb5` completed all 25 fits with the same
+parameters, 39 starting predictors, development keys, label order and seed.
+The treatment names below are Control (original), Text (normalization),
+Spatial (coordinate screening plus grid cell), Pair (Text + Spatial), and
+Interactions (Pair + the two domain interactions). The final treatment
+contains all three groups. No parameter tuning, holdout scoring, competition
+test feature access or final training occurred.
+
+Each of the 21 regions was assigned to validation exactly once. Every split
+had **zero training/validation region overlap**, all three labels in training
+and validation, and disjoint row sets covering the development partition.
+The five runs shared identical assignment reports. The validation sizes sum
+to 47,520. Stratification is approximate because region membership takes
+priority. Repair prevalence ranged from 5.6% to 9.1% across validation folds.
+
+F = functional, R = functional needs repair, N = non functional. Each class
+entry gives its count and share within that partition. The validation set in
+each row contains all points from the listed regions. The training set
+contains the remaining regions. Rounded shares can sum to slightly above
+or below 100%.
+
+| Fold | Validation regions | Train n | Valid n | F | R | N |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Dodoma, Lindi, Manyara, Mbeya | 39570 | 7950 | 3,820 (48.1%) | 721 (9.1%) | 3,409 (42.9%) |
+| 2 | Kagera, Kigoma, Mara, Singida, Tanga | 37330 | 10190 | 5,113 (50.2%) | 921 (9.0%) | 4,156 (40.8%) |
+| 3 | Arusha, Kilimanjaro, Morogoro, Tabora | 36597 | 10923 | 6,310 (57.8%) | 680 (6.2%) | 3,933 (36.0%) |
+| 4 | Dar es Salaam, Mtwara, Mwanza, Ruvuma | 40917 | 6603 | 3,153 (47.8%) | 372 (5.6%) | 3,078 (46.6%) |
+| 5 | Iringa, Pwani, Rukwa, Shinyanga | 35666 | 11854 | 7,411 (62.5%) | 760 (6.4%) | 3,683 (31.1%) |
+| All | 21 regions | — | 47520 | 25,807 (54.3%) | 3,454 (7.3%) | 18,259 (38.4%) |
+
+| Fold | Training F | Training R | Training N |
+| --- | ---: | ---: | ---: |
+| 1 | 21,987 (55.6%) | 2,733 (6.9%) | 14,850 (37.5%) |
+| 2 | 20,694 (55.4%) | 2,533 (6.8%) | 14,103 (37.8%) |
+| 3 | 19,497 (53.3%) | 2,774 (7.6%) | 14,326 (39.1%) |
+| 4 | 22,654 (55.4%) | 3,082 (7.5%) | 15,181 (37.1%) |
+| 5 | 18,396 (51.6%) | 2,694 (7.6%) | 14,576 (40.9%) |
+
+#### Matched performance
+
+All scores are percentages. Read each arrow as **original stratified →
+geographic**. The final column is the accuracy change in percentage points.
+The original runs used the same development partition, fixed LightGBM settings
+and class supports. The validation rows differ across the two protocols at
+each step. Shifts here are descriptive comparisons between validation methods.
+
+**Mean of the five folds** gives each fold equal weight. Per-class metrics
+use the project's zero-division rule, so a fold with no predicted repairs
+contributes zero repair precision.
+
+| Pipeline | Accuracy | Macro F1 | Balanced accuracy | F recall | R recall | N recall | R precision | Δ acc (pp) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Control | 79.48 → 69.75 | 67.77 → 47.22 | 65.77 → 48.68 | 87.58 → 83.10 | 32.86 → 0.05 | 76.87 → 62.89 | 52.03 → 5.00 | -9.73 |
+| Text | 79.64 → 70.01 | 67.98 → 47.37 | 65.96 → 48.84 | 87.86 → 83.86 | 33.24 → 0.00 | 76.80 → 62.66 | 52.31 → 0.00 | -9.63 |
+| Spatial | 79.59 → 70.14 | 67.84 → 47.51 | 65.86 → 49.02 | 87.66 → 83.75 | 32.89 → 0.05 | 77.03 → 63.25 | 51.75 → 6.67 | -9.45 |
+| Pair | 79.63 → 70.20 | 67.81 → 47.50 | 65.82 → 48.98 | 87.74 → 84.27 | 32.69 → 0.05 | 77.05 → 62.60 | 51.58 → 10.00 | -9.43 |
+| Interactions | 79.68 → 70.43 | 67.98 → 47.70 | 65.95 → 49.19 | 87.89 → 85.00 | 33.06 → 0.05 | 76.89 → 62.51 | 52.22 → 10.00 | -9.25 |
+
+**Pooled out-of-fold scores** give each development point one prediction.
+All pooled scores, including macro F1 and recalls, come from summed confusion
+counts. Accuracy weights folds by their validation sizes. The equal-size
+stratified folds yield identical mean and pooled accuracy. Their macro F1
+and precision can still differ after pooling.
+
+| Pipeline | Accuracy | Macro F1 | Balanced accuracy | F recall | R recall | N recall | R precision | Δ acc (pp) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Control | 79.48 → 69.91 | 67.77 → 47.49 | 65.77 → 48.96 | 87.58 → 84.88 | 32.86 → 0.03 | 76.87 → 61.97 | 51.99 → 9.09 | -9.57 |
+| Text | 79.64 → 70.10 | 67.99 → 47.58 | 65.96 → 49.05 | 87.86 → 85.37 | 33.24 → 0.00 | 76.80 → 61.77 | 52.25 → 0.00 | -9.54 |
+| Spatial | 79.59 → 70.23 | 67.85 → 47.73 | 65.86 → 49.19 | 87.66 → 85.22 | 32.89 → 0.03 | 77.03 → 62.33 | 51.73 → 14.29 | -9.36 |
+| Pair | 79.63 → 70.28 | 67.81 → 47.71 | 65.82 → 49.15 | 87.74 → 85.79 | 32.69 → 0.03 | 77.05 → 61.64 | 51.58 → 20.00 | -9.35 |
+| Interactions | 79.68 → 70.41 | 67.98 → 47.82 | 65.95 → 49.24 | 87.89 → 86.02 | 33.06 → 0.03 | 76.89 → 61.66 | 52.19 → 16.67 | -9.27 |
+
+The reference dropped from 32.86% stratified repair recall to 0.03% pooled
+geographic recall. It predicted repair only 11 times. Of 3,454 true repair
+cases, it assigned 2,536 to functional, 917 to non functional and one to
+repair. Text alone detected none. The other four pipelines each detected
+one, in fold 4. Fewer than a dozen repair predictions per candidate make
+precision very sensitive to a single correct classification. A higher
+overall accuracy offers little reassurance for repair triage.
+
+#### Fold variability and costs
+
+Accuracy by held-out fold (%). For instance, fold 4 contributes 20% to
+the unweighted mean but only 13.9% to pooled accuracy. Fold 5 contributes
+24.9% to pooled accuracy. The reference's best and worst scores differ by
+10.42 points, much larger than the gaps between candidate means.
+
+| Pipeline | 1 | 2 | 3 | 4 | 5 | Mean | Pooled |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Control | 64.91 | 65.35 | 69.90 | 73.27 | 75.33 | 69.75 | 69.91 |
+| Text | 65.41 | 65.00 | 69.60 | 74.25 | 75.77 | 70.01 | 70.10 |
+| Spatial | 66.11 | 65.64 | 69.92 | 73.78 | 75.26 | 70.14 | 70.23 |
+| Pair | 65.72 | 65.32 | 70.27 | 74.39 | 75.31 | 70.20 | 70.28 |
+| Interactions | 67.75 | 65.86 | 69.61 | 74.19 | 74.75 | 70.43 | 70.41 |
+
+Fit seconds sum five pipeline fits including preprocessing. Geographic
+elapsed time includes prediction, the regional audit and incremental
+metric logging. It excludes shared loading, split creation and control lookup.
+SD is the population standard deviation of five geographic accuracies in
+percentage points. There were no captured fit warnings.
+
+| Pipeline | Predictors | Stratified fit s | Geographic fit s | Geographic elapsed s | SD (pp) | Min–max accuracy |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Control | 39 | 69.5 | 72.3 | 86.9 | 4.16 | 64.91–75.33 |
+| Text | 39 | 83.9 | 307.1 | 329.5 | 4.42 | 65.00–75.77 |
+| Spatial | 41 | 53.8 | 134.6 | 150.7 | 3.90 | 65.64–75.26 |
+| Pair | 41 | 77.9 | 95.7 | 111.5 | 4.18 | 65.32–75.31 |
+| Interactions | 43 | 66.0 | 99.1 | 114.1 | 3.51 | 65.86–74.75 |
+
+Fit time varied with system load. In particular, Text's second fit took
+148.4 seconds, nearly half its summed fit time. Treat these as observed costs
+on the Intel Mac. A single timing cannot isolate a transformation's overhead.
+
+#### Do location and interaction features travel?
+
+Paired validation accuracy changes below compare candidates on identical
+**geographic** folds, in percentage points. Positive values favor the
+first pipeline. Wins, ties and losses (W/T/L) use unrounded counts.
+
+| Comparison | 1 | 2 | 3 | 4 | 5 | Mean | Pooled | Folds W/T/L | Regions W/T/L |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Text vs Control | +0.50 | -0.35 | -0.30 | +0.98 | +0.44 | +0.25 | +0.19 | 3/0/2 | 11/1/9 |
+| Spatial vs Control | +1.21 | +0.29 | +0.02 | +0.51 | -0.08 | +0.39 | +0.32 | 4/0/1 | 15/1/5 |
+| Pair vs Text | +0.31 | +0.32 | +0.68 | +0.14 | -0.46 | +0.20 | +0.18 | 4/0/1 | 15/0/6 |
+| Pair vs Spatial | -0.39 | -0.32 | +0.36 | +0.61 | +0.05 | +0.06 | +0.04 | 3/0/2 | 11/0/10 |
+| Interactions vs Pair | +2.03 | +0.54 | -0.67 | -0.20 | -0.56 | +0.23 | +0.13 | 2/0/3 | 10/0/11 |
+| Interactions vs Control | +2.84 | +0.51 | -0.29 | +0.92 | -0.58 | +0.68 | +0.50 | 3/0/2 | 14/1/6 |
+
+- **Spatial helped modestly under both comparisons.** Adding spatial
+  screening and cells to the control gained 153 correct classifications,
+  improving pooled accuracy by 0.32 points and pooled macro F1 by 0.24.
+  Adding the same features to Text gained 86 correct cases, or 0.18 points.
+  Both contrasts won four folds and 15 regions. Both lost in fold 5.
+  Spatial alone had the highest pooled non-functional recall at 62.33%.
+  Nearby sites can straddle borders and a held-out category can map to
+  missing, so this is evidence for modest transfer under one partition.
+- **Interactions were less consistent.** The extra joint categories
+  gained 64 correct classifications over Pair. The first two folds gained
+  161 and 55 cases, while the other three lost 73, 13 and 66. Fold 1
+  accounted for more than the total net improvement. The pooled gain of
+  0.13 points included 60 more correctly identified functional points and
+  four more non-functional ones. Repair detections were unchanged. In
+  Kilimanjaro the joint categories lost 76 correct classifications relative
+  to Pair; in Mbeya they gained 97. Keep this contrast under review.
+- The combined interaction pipeline had the highest mean and pooled
+  accuracy, with the smallest fold SD. It still lost to Pair in three folds
+  and eleven regions. The 0.50-point pooled advantage over Control is small
+  beside the 9.27-point shift versus its own stratified run.
+
+#### Which regions were difficult?
+
+This table gives aggregate accuracy (%) for each named validation region.
+Largest class is its most frequent true label's share. Its size describes
+how much class mix alone might affect accuracy. It uses validation labels
+only for interpretation. Each region in a fold shares that fold's fitted
+model with the other validation regions.
+
+| Region | Fold | n | Largest class % | Repair share % | Control | Text | Spatial | Pair | Interactions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Kigoma | 2 | 2238 | 48.17 | 21.22 | 54.29 | 54.38 | 54.65 | 53.71 | 54.69 |
+| Mbeya | 1 | 3739 | 50.04 | 10.70 | 59.64 | 60.63 | 61.27 | 60.36 | 62.96 |
+| Dodoma | 1 | 1754 | 45.72 | 9.81 | 62.09 | 63.17 | 63.91 | 64.20 | 68.13 |
+| Mara | 2 | 1591 | 52.67 | 2.70 | 62.16 | 61.79 | 62.29 | 61.53 | 62.92 |
+| Mwanza | 4 | 2493 | 48.50 | 5.58 | 65.46 | 68.83 | 66.23 | 68.31 | 67.11 |
+| Rukwa | 5 | 1460 | 53.22 | 7.26 | 66.23 | 67.05 | 67.33 | 67.47 | 66.58 |
+| Kagera | 2 | 2652 | 51.89 | 9.31 | 66.29 | 65.35 | 66.21 | 66.40 | 66.44 |
+| Shinyanga | 5 | 4001 | 56.09 | 12.92 | 67.88 | 68.48 | 68.43 | 68.03 | 67.53 |
+| Kilimanjaro | 3 | 3519 | 59.85 | 7.64 | 68.49 | 68.66 | 68.74 | 69.14 | 66.98 |
+| Arusha | 3 | 2660 | 68.65 | 5.15 | 68.61 | 67.78 | 68.76 | 69.14 | 68.12 |
+| Tanga | 2 | 2064 | 56.59 | 2.57 | 69.33 | 69.38 | 69.48 | 69.77 | 69.53 |
+| Morogoro | 3 | 3167 | 53.93 | 7.55 | 71.27 | 70.70 | 70.70 | 71.27 | 71.83 |
+| Pwani | 5 | 2097 | 59.32 | 1.53 | 72.29 | 71.58 | 72.29 | 71.86 | 71.24 |
+| Tabora | 3 | 1577 | 55.29 | 2.22 | 72.48 | 72.54 | 72.92 | 72.73 | 73.49 |
+| Mtwara | 4 | 1359 | 61.74 | 7.14 | 73.44 | 73.14 | 74.61 | 73.73 | 73.58 |
+| Lindi | 1 | 1197 | 63.41 | 6.43 | 74.77 | 74.77 | 76.27 | 75.61 | 74.85 |
+| Manyara | 1 | 1260 | 62.38 | 5.71 | 75.08 | 73.81 | 73.89 | 74.37 | 74.68 |
+| Singida | 2 | 1645 | 47.48 | 6.26 | 76.96 | 76.47 | 78.12 | 77.45 | 78.36 |
+| Ruvuma | 4 | 2089 | 55.19 | 6.37 | 79.66 | 78.89 | 79.56 | 79.46 | 80.52 |
+| Dar es Salaam | 4 | 662 | 55.59 | 0.45 | 82.18 | 82.33 | 82.33 | 82.63 | 82.18 |
+| Iringa | 5 | 4296 | 77.89 | 2.44 | 86.85 | 87.57 | 85.75 | 86.43 | 85.96 |
+
+**Kigoma** was hardest under all five pipelines (about 54–55%). Repair
+cases accounted for 475 of 2,238 points (21.22%), almost triple the overall
+share. The control missed all 475 and assigned 426 of 685 non-functional
+points to functional. **Mbeya** was second hardest and **Mara** also stayed
+below 63%. Mara's repair share was only 2.70%, so class imbalance alone
+cannot account for every difficult region. The control called 443 of its
+838 non-functional points functional. **Dodoma** went from 62.09% to
+68.13% with the three-group pipeline. **Iringa** had the highest scores,
+with a functional share of 77.89%. These regional differences can reflect
+class mix, survey coverage and the other regions omitted with each one.
+
+#### Audit trail and limitations
+
+Local run prefixes link geographic results to stratified controls:
+
+| Pipeline | Geographic | Stratified |
+| --- | --- | --- |
+| Control | `1541bc80` | `9403937b` |
+| Text | `1158d078` | `eae81e40` |
+| Spatial | `8b48a511` | `d91d63be` |
+| Pair | `fbe5df90` | `977b8038` |
+| Interactions | `34eaa747` | `3525e3c1` |
+
+The standard runner logs region aliases and aggregate fold distributions.
+For this approved assessment, an external read-only Python monitoring hook
+observed the shared scorer immediately before confusion-matrix accumulation.
+It grouped current validation counts by normalized region and retained only
+local aggregate matrices. It did not change the fitted pipelines or expose
+per-site predictions. The 25 region collections reproduced all 25 logged
+fold accuracies, class supports and five pooled matrices. A standard rerun
+supplies the fold report; the supplementary named-region table requires
+equivalent aggregate observation during scoring.
+
+One seed and five overlapping training sets do not establish a stable regional
+ranking. The protocol simultaneously changes location coverage, category
+availability, class proportions and training size. It cannot attribute the
+drop to coordinates alone. The comparison also reuses candidates previously
+screened on development labels. It provides a secondary check of robustness,
+not a new basis for selecting the competition model or discarding predictors.
+
+## Repair recall investigation
+
+**The original geographic reference almost never issued a repair alert.**
+This is visible in the predicted class counts before calculating any recall
+ratio. The primary metric remains stratified accuracy. The region-disjoint
+results address robustness to unseen regions.
+
+### Diagnostic checks on the archived controls
+
+Use the original LightGBM input schema and tree settings. Run prefixes
+`9403937b` (stratified) and `1541bc80` (geographic) both covered 47,520
+development rows in total, with true counts of 25,807 functional (F),
+3,454 functional needs repair (R) and 18,259 non functional (N).
+The columns below are predictions in F / R / N order. The rows correspond
+to true labels. The pooled matrices were read from the finished local runs.
+
+| Control | Actual F → F / R / N | Actual R → F / R / N | Actual N → F / R / N | Predicted F / R / N |
+| --- | --- | --- | --- | --- |
+| Stratified | 22601 / 727 / 2479 | 1768 / 1135 / 551 | 3903 / 321 / 14035 | 28272 / 2183 / 17065 |
+| Region-grouped | 21906 / 3 / 3898 | 2536 / 1 / 917 | 6937 / 7 / 11315 | 31379 / 11 / 16130 |
+
+The geographic matrices below sum across the saved regional counts in
+each validation fold. They exactly reproduce pooled counts, archived fold
+accuracy and class recalls. Each forecast is counted once. R train support
+is the number available to fit that fold.
+
+| Fold | R train support | Actual F / R / N | Predicted F / R / N | R hits | False R alerts |
+| --- | ---: | --- | --- | ---: | ---: |
+| 1 | 2,733 | 3820 / 721 / 3409 | 4386 / 0 / 3564 | 0 | 0 |
+| 2 | 2,533 | 5113 / 921 / 4156 | 6929 / 2 / 3259 | 0 | 2 |
+| 3 | 2,774 | 6310 / 680 / 3933 | 7884 / 4 / 3035 | 0 | 4 |
+| 4 | 3,082 | 3153 / 372 / 3078 | 3350 / 4 / 3249 | 1 | 3 |
+| 5 | 2,694 | 7411 / 760 / 3683 | 8830 / 1 / 3023 | 0 | 1 |
+
+The validation repair share varies from 5.63% to 9.07% across folds
+and from 0.45% in Dar es Salaam to 21.22% in Kigoma. All geographic training
+folds have thousands of repair labels. Stratified repair recall ranges from
+31.11% to 34.59%. Only geographic fold 4 detected any repair case. Its
+1/372 recall accounts for the 0.054% equal-fold average. Pooled recall is
+1/3,454 (0.029%). The reference made 1,048 false repair alerts under
+stratification and 10 under grouping. The latter reflects a near absence of
+alerts. It does not show that repairs can be ruled out reliably.
+
+### Scoring and category audit
+
+The original pipeline sends class names directly to LightGBM. The integer
+target encoder is exclusive to XGBoost. Synthetic checks present the three
+classes in a different order from the report, compare native probability
+argmax decoded through the fitted class vocabulary with the pipeline's output,
+and verify all three predictions. An asymmetric example verifies the alert
+column, missed repairs, class metrics and zero-prediction rule independently.
+
+The training vocabulary determines categorical codes in every fold. A
+held-out level and an actual null both receive the missing code −1. A
+synthetic probe verifies identical probabilities when an unseen level is
+replaced by missing, under both weighting choices. It also checks that known
+levels keep their codes. A region never observed in training therefore loses
+its direct regional category. Other local identifiers can also lose support.
+
+The archived matrices rule out a simple reporting-axis error. The same
+class path successfully detected 1,135 repair cases under stratification.
+These observations favor a transfer problem involving local category support,
+prevalence and the minority decision boundary. They do not prove a specific
+cause. Historical controls did not persist fitted trees or probabilities.
+Synthetic checks cannot retrospectively inspect a historical tree.
+
+### Fixed class-weight comparison
+
+Only with explicit training approval, set `GEOGRAPHIC` to the full ID of the
+finished unweighted geographic reference from the tracking store. The runner
+follows its link to the original stratified reference. It checks both clean
+runs, original predictors, partition and CV parameters, model settings,
+package versions, database modification time, class and fold supports,
+precision/recall histories and pooled counts before fitting either candidate.
+The geographic assignment report must match exactly. Historical row IDs were
+not logged. Deterministic reconstruction and agreement of all available
+aggregates are evidence of matching folds, without a historical key digest.
+
+```sh
+source .venv/bin/activate
+make repair-check GEOGRAPHIC="$GEOGRAPHIC"
+```
+
+This command schedules exactly two development CV runs, primary stratified
+first and secondary geographic second. Keep the existing 39 predictors,
+native fold-local preprocessing, seed, tree parameters and prediction rule.
+The sole estimator change is `class_weight="balanced"`. Each training fold
+assigns weight n / (3 × class count) using its own labels. Validation points
+each contribute once without weights. Interpret these scores under the
+original class distribution. Weighted model outputs are not calibrated
+estimates of maintenance demand.
+
+The local `-repair-check` experiment links each run to its matched control.
+Check aggregate fold diagnostics in `audit/fold_1.json` through
+`audit/fold_5.json`, including training weights, vocabulary order, missing
+and unseen counts, class support, and confusion counts. Native label decoding
+and categorical handling must agree before the fold is logged. Review
+`pooled.*`, `control.*`, `change.*`, fold score differences in percentage
+points, fit seconds and elapsed time. False alerts are F → R plus N → R.
+Their rate divides by all actual F and N cases. Scores use the known class
+order and zero precision when a class receives no alerts. Logged matrices
+and aggregate diagnostics contain no site IDs or individual predictions.
+
+### Matched development results
+
+**Keep the unweighted model as the primary competition baseline.** Class
+weighting improved repair recall under stratification but reduced accuracy
+in every fold. Across unseen regions it recovered just 13 additional repair
+cases and produced 155 additional false repair alerts. The two comparisons
+answer different questions. Pair corresponding folds only within a protocol.
+
+Both controls passed compatibility checks before fitting at clean revision
+`caefd41`. The stratified comparison used `9403937b` and the geographic
+comparison used `1541bc80` (local run prefixes). The geographic control
+points to that same stratified control. The original source for development
+loading, LightGBM and group assignment was unchanged. Development support,
+recorded score histories, configuration, seed and dependency checks agreed.
+The reconstructed geographic assignment report matched the original.
+The archived controls lack membership fingerprints. Aggregate agreement
+cannot independently verify historical membership at row level.
+
+The new runs are `4529a796` and `a743035d`. Both finished all five folds
+without captured fit warnings. The earlier interrupted run `78fccd83`
+was marked KILLED after process exit with no saved validation scores. It
+contributes no evidence. The only changed estimator parameter was
+`class_weight`. There was no resampling, threshold adjustment or search.
+
+#### Performance and time
+
+Percentages below are recomputed from pooled validation matrices on the
+same 47,520 development points. Fit seconds include fold-local transforms.
+Elapsed seconds also include scoring, instrumentation and incremental logging.
+The new audits perform a second probability check outside the fit timer.
+Timings represent individual local runs under varying machine load.
+
+| Protocol | Weighting | Accuracy | Macro F1 | Balanced accuracy | Fit s | Elapsed s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Stratified | None | 79.484% | 67.773% | 65.768% | 69.5 | 84.7 |
+| Stratified | Balanced | 76.004% | 66.949% | 70.080% | 81.9 | 103.7 |
+| Geographic | None | 69.912% | 47.492% | 48.961% | 72.3 | 86.9 |
+| Geographic | Balanced | 69.000% | 47.390% | 48.80% | 69.8 | 89.8 |
+
+Pooled precision / recall in percent, in the same class order as above.
+
+| Protocol | Weighting | F | R | N |
+| --- | --- | ---: | ---: | ---: |
+| Stratified | None | 79.94 / 87.58 | 51.99 / 32.86 | 82.24 / 76.87 |
+| Stratified | Balanced | 82.66 / 77.87 | 33.76 / 55.04 | 80.34 / 77.33 |
+| Geographic | None | 69.81 / 84.88 | 9.09 / 0.029 | 70.15 / 61.97 |
+| Geographic | Balanced | 70.56 / 81.06 | 7.82 / 0.405 | 67.01 / 64.93 |
+
+The two weighted confusion matrices use the same true-row convention as the
+archived controls. The final column gives pooled prediction counts. Actual
+class totals stayed fixed at 25,807 / 3,454 / 18,259 (54.31 / 7.27 / 38.42%).
+
+| Balanced run | True F → F / R / N | True R → F / R / N | True N → F / R / N | Predicted F / R / N |
+| --- | --- | --- | --- | --- |
+| Stratified | 20096 / 2725 / 2986 | 1083 / 1901 / 470 | 3134 / 1005 / 14120 | 24313 / 5631 / 17576 |
+| Geographic | 20920 / 111 / 4776 | 2380 / 14 / 1060 | 6350 / 54 / 11855 | 29650 / 179 / 17691 |
+
+#### Operating cost of repair alerts
+
+| Protocol | Weights | Alerts | Correct repairs | Missed repairs | False alerts | False-positive rate |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Stratified | None | 2,183 | 1,135 | 2,319 | 1,048 | 2.378% |
+| Stratified | Balanced | 5,631 | 1,901 | 1,553 | 3,730 | 8.465% |
+| Geographic | None | 11 | 1 | 3,453 | 10 | 0.023% |
+| Geographic | Balanced | 179 | 14 | 3,440 | 165 | 0.374% |
+
+- **Primary CV:** Repair recall rose 22.18 percentage points. The net 766
+  additional hits came with 2,682 additional false alerts. Functional recall
+  fell 9.71 points. Balanced accuracy improved 4.31 points while macro F1
+  declined 0.82 and accuracy fell 3.48. About two thirds of alerts were false.
+- **Unseen regions:** Repair recall increased from 0.029% to 0.405%, a gain
+  of 0.376 points. The model still missed 99.59% of repair cases. It correctly
+  classified 986 fewer functional points and 540 more non-functional points.
+  Including the 13 extra repair hits gives a net loss of 433 correct decisions,
+  or 0.91 accuracy points. Both pooled macro F1 and balanced accuracy declined.
+  The marginal exchange was about 12 additional false alerts per additional
+  correct repair classification. These are aggregate differences, not counts
+  of specific points changing categories.
+
+#### Fold consistency and implementation audit
+
+Each cell shows unweighted → weighted repair detections against true support.
+Geographic weighted alerts include hits and false alarms. Accuracy differences
+are weighted minus control in percentage points on each corresponding fold.
+
+| Step | Stratified repairs | Stratified Δ accuracy | Geographic repairs | Geographic alerts | Geographic Δ accuracy |
+| --- | --- | ---: | --- | ---: | ---: |
+| 1 | 223 → 370 / 690 | −3.914 | 0 → 4 / 721 | 21 | −1.698 |
+| 2 | 225 → 381 / 691 | −3.683 | 0 → 4 / 921 | 40 | −0.599 |
+| 3 | 239 → 380 / 691 | −3.451 | 0 → 1 / 680 | 33 | −0.952 |
+| 4 | 233 → 387 / 691 | −3.167 | 1 → 2 / 372 | 32 | −1.833 |
+| 5 | 215 → 383 / 691 | −3.188 | 0 → 3 / 760 | 53 | −0.101 |
+
+The geographic folds have unequal sizes. Equal-fold mean accuracy moved from
+69.75% to 68.71%, while pooled accuracy moved from 69.91% to 69.00%.
+Mean repair recall rose from 0.054% to 0.414%. Every fold gained some repair
+hits and lost accuracy under both protocols. The stratified task still dominates
+model comparisons.
+
+The ten weighted folds had zero decoding or categorical mismatches. Native
+probability argmax agreed with the class names returned by the pipeline.
+The recorded repair weights ranged from 4.58 to 4.59 under stratification
+and 4.40 to 4.91 under geographic isolation. The following validation counts
+are unseen non-null levels relative to each training vocabulary, summed over
+folds. The same field can lose support because of location or collection practice.
+
+| Categorical field | Stratified unseen | Geographic unseen |
+| --- | ---: | ---: |
+| region | 0 | 47,520 |
+| region_code | 1 | 36,057 |
+| lga | 1 | 47,520 |
+| ward | 68 | 43,936 |
+| installer | 1,087 | 13,940 |
+| funder | 957 | 14,397 |
+
+The mean repair score among actual repair cases ranged from 0.488 to 0.508
+by stratified fold and 0.043 to 0.059 by geographic fold. The latter low
+scores persisted despite increased training weight. Missing geographic context
+and regional differences remain plausible contributors. These observations
+cannot isolate their effects or establish calibration. The archived unweighted
+models have no saved category vocabularies or score distributions to inspect.
+
+### Fold fingerprints for future comparison
+
+A local Python 3.13 monitoring callback observed the split arrays as the
+committed evaluator was entered, after both reference checks and before
+fitting. This kept the implementation revision clean. Each new MLflow run
+contains `fold_fingerprints.json` with the development digest, step numbers,
+sizes and SHA-256 values for training and validation membership and order.
+The observer also logged its source digest. The roles partitioned the same
+development population and validation covered each key exactly once.
+
+To recompute a digest, convert keys to strings, sort lexicographically for
+membership or preserve splitter order for an ordered check. Serialize the
+array via `json.dumps(items, ensure_ascii=False, separators=(',', ':'))`,
+encode UTF-8 and take SHA-256. No key list or individual prediction was
+written. The observer was external to the training commit. The Make target
+alone does not emit this extra artifact. These digests check future split
+identity, without certifying unchanged feature content or proving historical
+row-level equality.
+
 ## Next experiments
 
-Compare future candidates on the same development folds. Separately test
-generalization to unseen regions with geographic groups kept together. Compare
-models within that grouped protocol because it changes the prediction task.
-Consider fold-local rare-level handling if sparse one-hot encoding is expensive.
+Stop for review. Keep stratified accuracy primary and geographic performance
+secondary. The holdout and competition test features remain sealed. No tuning
+or submission is authorized by this comparison.
+
+## Next experiments
+
+Wait for the repair comparison review before any further modeling.
 
 For CI, start with a GitHub Actions pull request job on Python 3.13.
 Run Ruff lint and format checks through a planned `make lint` target and

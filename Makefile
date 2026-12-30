@@ -40,3 +40,11 @@ features:
 .PHONY: paired-features
 paired-features:
 	$(PYTHON) -m src.pump_it_up.train --comparison "$(TRIAL)" --reference-run "$(REFERENCE)"
+
+.PHONY: geographic
+geographic:
+	$(PYTHON) -m src.pump_it_up.train --geographic --reference-run "$(REFERENCE)"
+
+.PHONY: repair-check
+repair-check:
+	$(PYTHON) -m src.pump_it_up.train --repair-check --reference-run "$(GEOGRAPHIC)"

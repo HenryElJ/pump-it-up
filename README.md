@@ -410,6 +410,349 @@ share local infrastructure and survey practices, and their training sets
 overlap. The paired differences describe this snapshot. Geographic robustness
 needs a separate validation protocol.
 
+## Feature engineering with paired LightGBM folds
+
+The clean LightGBM benchmark at `7c7ae2f` reached **79.48% accuracy** in
+**58.1 seconds** of summed fitting. Each feature study first reruns the
+unchanged 39-predictor reference to get paired scores on the current snapshot.
+Verify all five steps against the original before interpreting differences.
+See the [completed single-group results](#single-group-results) for the
+approved development comparison. Further private fits require approval.
+
+Keep prediction time explicit. The [DrivenData data dictionary](https://www.drivendata.org/competitions/7/pump-it-up-data-mining-the-water-table/page/25/)
+lists quantity and its grouping as competition inputs. The documentation
+does not establish that the water assessment precedes the condition label.
+The earlier development analysis found that 96.9% of points marked dry were
+non-functional. That association might depend on a concurrent inspection.
+Use the competition inputs as supplied for the reference. For pre-visit
+triage, confirm collection timestamps with the provider before relying on
+inspection fields. The withdrawal check below addresses one specific risk.
+Water quality, survey dates and other contemporaneous observations still
+need their own availability evidence.
+
+### Reproduce a development comparison
+
+From an activated project environment, after private approval, run one of
+these alternatives. Every invocation includes a fresh reference, fits folds
+sequentially and retains only aggregate statistics and run configuration.
+
+```sh
+make features GROUPS="construction calendar"   # reference + two separate trials
+make features                                  # reference + all ten single groups
+make features COMBINE=1                        # same screen, then at most one joint trial
+```
+
+All fits use the existing two-worker LightGBM implementation, fixed 100 rounds,
+31 leaves, learning rate 0.1, 127 bins and seed 42. There is no parameter
+search. The sorted-ID 80/20 split and five shuffled stratified development
+folds are computed once and reused. The sealed 20% and competition test
+features do not enter these comparisons.
+
+### What changes in each single run
+
+[WaterPointFeatures](src/pump_it_up/features.py) runs before the existing
+native categorical conversion in each cloned scikit-learn pipeline. It
+keeps row keys aligned, excludes ID and label, and validates predictor names
+against the training schema. The following rules implement hypotheses raised
+by the [EDA](notebooks/01_development_eda.ipynb). The screening thresholds
+are fixed for this comparison. Rows are never discarded.
+
+| Group | Changes and rationale |
+| --- | --- |
+| `construction` | Keep whole years from 1900 through the recording year. Mask unverifiable years and add estimated age at recording. Distinguish missing or zero years from other invalid or unverifiable values. Future dates cannot yield negative ages. |
+| `calendar` | Replace the exact entry date with year, month, weekday and a missing/invalid flag. Test whether broader campaign timing generalizes across dates. Entry day is a proxy for survey timing. |
+| `spatial` | Reuse the EDA window of 29–41° E and 12–0.5° S. Flag failed or incomplete pairs, mask both coordinates there and add a quarter-degree cell for valid pairs. Floor both axes, including negative latitudes. The box is a screen, not an administrative boundary. |
+| `zeros` | Retain population, amount_tsh, gps_height and num_private unchanged. Add separate zero and null flags per field. A free service, low elevation or zero count can be genuine. |
+| `normalize` | Case-fold, trim, collapse whitespace and map empty text to null in the five text fields below. Retain marker words because their meaning varies. |
+| `rare` | Pool non-null levels occurring fewer than ten times in the training fold into `__RARE__`. This tests whether names with little support add noise. |
+| `frequency` | Append one relative training-fold count per text field while retaining its original category. Assign zero for unseen values and preserve nulls for missing inputs. |
+| `redundancy` | Drop recorded_by, quantity_group, payment_type, quality_group, source_class, extraction_type_group and region_code. Keep the more specific descriptors. This tests redundancy as a group without assuming mappings are bijections. |
+| `interactions` | Add source_type × water_point_type and management × payment as joint categories. The hardware can depend on the water source and the collection arrangement on the operator. Missing components leave the pair missing. |
+| `no_quantity` | Remove quantity, quantity_group and amount_tsh together to check dependence on recorded water availability, including static head. Keep this sensitivity run separate from the accuracy screen. |
+
+The five text fields are funder, installer, water_point_name, scheme_name
+and subvillage. Only rarity, relative counts and native category dictionaries
+learn from other rows. Each uses training-fold features exclusively. Counts
+exclude missing values and frequencies divide by all training rows. An
+unseen category maps to missing in the native vocabulary unless the training
+fold learned a pooled rare level. Combining groups normalizes first, computes
+frequencies before pooling and then applies native categoricals. The remaining
+rules use fixed within-row calculations. The date parser treats invalid
+calendar dates as missing in the transformer. DuckDB's upstream strict casts
+can reject malformed raw values before they reach Python.
+
+### Reading paired results
+
+Filter the local MLflow experiment by `reference_run`. The reference points
+to itself. Compare `fold.delta_accuracy_pp` at steps 1–5 with the corresponding
+reference. Positive means the candidate gained percentage points. The same
+paired differences are recorded for macro F1, balanced accuracy and class
+precision and recall. Review `mean.feature_count` (input columns after the
+feature step), `total.fit_seconds`, `total.elapsed_seconds`, warnings and
+the pooled confusion matrix. Keep the 58.1-second historical time for context.
+Use the new reference for cost comparisons because machine load varies.
+
+By default, results stop at single groups. With `COMBINE=1`, evaluate a
+single combined pipeline only after all requested single trials finish and
+at least two groups improve mean accuracy, win at least three folds each,
+and maintain or improve both mean macro F1 and mean repair recall. Exclude
+`no_quantity` from combinations. Interactions between winners can erase
+individual gains. The repeated development comparisons are a selection
+screen, with overlapping training sets and no claim of statistical
+significance. Keep regional robustness separate and the holdout sealed.
+
+### Single-group results
+
+**Text normalization produced the largest accuracy gain.** It won four of
+five folds and yielded 73 more correct classifications across 47,520
+development points. Spatial cells also won four folds. The domain interactions
+cleared the predeclared screen with smaller, less consistent gains. No group
+won every fold. These are development results from single transformations.
+The [paired follow-up](#paired-combination-results) below examines three
+specific configurations separately from this original screen.
+
+#### Reference verification and scope
+
+The initial clean reference (`6cf3e9e3`) finished before the checkpoint
+process exited. The sequential runner then repeated it to keep paired scores
+in memory. Both reference fits matched the historical accuracy of **79.4844%**.
+Each of the five accuracy, macro F1 and balanced accuracy values matched the
+original within an absolute tolerance of 1e-8 on the 0–1 scale. The pooled
+confusion matrices agreed exactly. The ten trials use **only** the second
+reference (`9403937b` prefix) for pairing. The two references are repeats of
+the same folds and supply no extra validation observations.
+
+All trials ran at clean revision `49c0d61` with the same estimator settings,
+seed, development keys, labels and fold indices. The reference ran in
+69.5 fit seconds, compared with 76.5 for the initial verification and 58.1
+historically. Compare costs descriptively. Machine load and transformation
+overhead affect timing. No trial reported a fit warning. The local tracking
+store contains all five completed steps per run and the pooled matrices.
+No holdout scoring, competition test feature checks or submissions took place.
+
+#### Scores and costs
+
+Scores are unweighted means of five validation folds, in percent. F means
+functional, R means functional needs repair and N means non-functional.
+Columns count model inputs after each feature step. Fit time sums the five
+pipeline fits. Elapsed time also includes validation transformations, scoring
+and incremental logging through fold five. It excludes the shared data load
+and pauses for review between runs.
+
+| Group | Accuracy | Macro F1 | Balanced accuracy | F recall | R recall | N recall | Columns | Fit s | Elapsed s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| reference | 79.484 | 67.768 | 65.768 | 87.577 | 32.860 | 76.866 | 39 | 69.5 | 84.7 |
+| construction | 79.548 | 67.818 | 65.772 | 87.720 | 32.744 | 76.850 | 42 | 96.1 | 116.5 |
+| calendar | 79.421 | 67.741 | 65.583 | 87.782 | 32.484 | 76.483 | 42 | 56.0 | 70.0 |
+| spatial | 79.592 | 67.841 | 65.858 | 87.658 | 32.889 | 77.025 | 41 | 53.8 | 67.1 |
+| zeros | 79.442 | 67.716 | 65.696 | 87.550 | 32.715 | 76.822 | 47 | 60.8 | 75.5 |
+| normalize | 79.638 | 67.981 | 65.964 | 87.856 | 33.237 | 76.801 | 39 | 83.9 | 116.3 |
+| rare | 79.501 | 67.809 | 65.753 | 87.620 | 32.773 | 76.866 | 39 | 86.1 | 105.5 |
+| frequency | 79.537 | 67.798 | 65.749 | 87.705 | 32.686 | 76.855 | 44 | 118.1 | 142.4 |
+| redundancy | 79.489 | 67.769 | 65.770 | 87.585 | 32.860 | 76.866 | 32 | 57.5 | 71.3 |
+| interactions | 79.541 | 67.867 | 65.800 | 87.755 | 32.889 | 76.757 | 41 | 55.2 | 77.3 |
+| no_quantity | 76.237 | 65.125 | 63.089 | 85.155 | 32.136 | 71.976 | 36 | 42.8 | 61.1 |
+
+#### Paired accuracy changes
+
+Each entry is the candidate minus the reference on the same validation
+rows in percentage points. W/T/L counts wins, ties and losses using the
+unrounded values. The median helps distinguish consistent gains from a
+single favorable fold. The screen uses unrounded means.
+
+| Group | Fold 1 | Fold 2 | Fold 3 | Fold 4 | Fold 5 | Mean | Median | W/T/L | Screen |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| construction | -0.305 | -0.011 | +0.021 | +0.147 | +0.463 | +0.063 | +0.021 | 3/0/2 | misses |
+| calendar | -0.084 | -0.189 | +0.053 | -0.179 | +0.084 | -0.063 | -0.084 | 2/0/3 | misses |
+| spatial | +0.021 | -0.021 | +0.063 | +0.147 | +0.326 | +0.107 | +0.063 | 4/0/1 | passes |
+| zeros | -0.179 | 0.000 | 0.000 | -0.032 | 0.000 | -0.042 | +0.000 | 0/3/2 | misses |
+| normalize | +0.032 | -0.011 | +0.158 | +0.200 | +0.389 | +0.154 | +0.158 | 4/0/1 | passes |
+| rare | -0.368 | -0.116 | +0.084 | +0.095 | +0.389 | +0.017 | +0.084 | 3/0/2 | misses |
+| frequency | -0.210 | +0.105 | -0.011 | +0.158 | +0.221 | +0.053 | +0.105 | 3/0/2 | misses |
+| redundancy | -0.179 | +0.053 | +0.042 | -0.021 | +0.126 | +0.004 | +0.042 | 3/0/2 | misses |
+| interactions | -0.095 | +0.126 | +0.147 | -0.032 | +0.137 | +0.057 | +0.126 | 3/0/2 | passes |
+| no_quantity | -3.556 | -3.020 | -3.525 | -3.251 | -2.883 | -3.247 | -3.251 | 0/0/5 | sensitivity |
+
+#### Class trade-offs
+
+Changes below are percentage points relative to the paired reference.
+The fit ratio divides candidate fit time by reference fit time. A ratio
+below one means faster fitting.
+
+| Group | Macro F1 | Balanced accuracy | F recall | R recall | N recall | Fit ratio |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| construction | +0.0497 | +0.0036 | +0.1434 | -0.1160 | -0.0164 | 1.38× |
+| calendar | -0.0276 | -0.1848 | +0.2054 | -0.3764 | -0.3834 | 0.81× |
+| spatial | +0.0727 | +0.0897 | +0.0814 | +0.0289 | +0.1588 | 0.77× |
+| zeros | -0.0524 | -0.0719 | -0.0271 | -0.1448 | -0.0438 | 0.88× |
+| normalize | +0.2130 | +0.1965 | +0.2790 | +0.3763 | -0.0657 | 1.21× |
+| rare | +0.0408 | -0.0148 | +0.0426 | -0.0871 | 0.0000 | 1.24× |
+| frequency | +0.0292 | -0.0190 | +0.1279 | -0.1739 | -0.0110 | 1.70× |
+| redundancy | +0.0011 | +0.0026 | +0.0077 | -0.0001 | 0.0000 | 0.83× |
+| interactions | +0.0990 | +0.0325 | +0.1783 | +0.0288 | -0.1095 | 0.79× |
+| no_quantity | -2.6437 | -2.6788 | -2.4218 | -0.7239 | -4.8907 | 0.62× |
+
+- **Normalization** improved repair recall in four folds. Its mean accuracy
+  gain of 0.154 points came with a 0.376-point gain in repair recall and
+  a 0.066-point drop in non-functional recall. It kept the same input width
+  and added about 14 seconds of fitting. It is the strongest individual
+  candidate, though it remains below the 80.58% forest benchmark.
+- **Spatial screening and grid cells** gained 0.107 points of accuracy
+  and reduced observed fitting time. Repair recall improved in just two
+  folds and its average gain was only 0.029 points. Shared sites or regions
+  can make spatial signals look stronger in random folds.
+- **Interactions** gained 0.057 points of accuracy and 0.099 points of
+  macro F1. The advantage was small, with three accuracy wins, two repair
+  recall wins and slightly lower non-functional recall.
+
+#### Unsuccessful groups and availability check
+
+- Construction checks gained 0.063 accuracy points, but the paired median
+  was only +0.021. Repair recall fell and fit time rose. Calendar fields
+  lost accuracy in three folds and reduced both macro F1 and repair recall.
+- The eight zero and null indicators produced three ties and two losses.
+  This result gives little reason to reinterpret zeros as missing en masse.
+- Rare pooling ranged from −0.368 to +0.389 accuracy points, with almost
+  no average benefit. Frequency encoding lost repair recall while using
+  1.70 times the reference fit time. Both also lost balanced accuracy.
+- Redundancy removal saved seven columns for only two additional correct
+  classifications. Its unrounded repair recall change was −0.000084 points.
+  That technically missed the fixed rule, although the difference is
+  negligible in practice. Retain the result as a compact comparison.
+- Withdrawing quantity, quantity_group and amount_tsh cost **3.247 points**
+  of accuracy and lost on all five folds. Non-functional recall fell by
+  4.891 points. This measures joint dependence on those fields. It cannot
+  identify an individual cause, prove label leakage or establish deployment
+  availability. A pre-inspection system still needs collection-time evidence.
+
+The single-group screen reused validation folds for selection. The following
+paired experiments check which gains survive when features are used together.
+
+### Paired combination results
+
+**The pair plus domain interactions had the highest accuracy at 79.680%.**
+It gained 0.196 percentage points against the unchanged LightGBM control.
+Text normalization alone remained slightly ahead on macro F1, balanced
+accuracy and repair recall. Construction did not justify adding a fourth
+configuration.
+
+#### Design and reproduction
+
+Pair means normalization plus spatial screening and grid cells. Adding
+interactions tests the two joint categories described above. Adding construction
+instead tests year validity, missingness and age at recording. Construction
+was an explicit exception to the single-group screen. Its modest accuracy
+gain and the engineering relevance of equipment age justified testing its
+increment, despite its earlier repair-recall decline.
+
+The three runs used clean implementation `7d9f7de`, the original fixed LightGBM
+settings and the same sorted development split, five shuffled stratified folds
+and seed 42. Each run reused the original paired control (`9403937b` prefix)
+and its five stored validation steps. No baseline or individual experiment
+was refitted. The runner checks the control's completion status, clean tree,
+estimator parameters, partition settings, package versions and score histories.
+The prior study retained only aggregate validation outputs. Pairing relies on
+the same input snapshot and deterministic partition code. All confusion
+matrices had matching class support and covered 47,520 development rows.
+
+With private training approval, set `REFERENCE` to the full paired control ID
+from local MLflow and choose one named trial per command. The new target
+does not run the single-group screen, search combinations or change tree settings.
+
+```sh
+make paired-features TRIAL=pair REFERENCE="$REFERENCE"
+make paired-features TRIAL=interactions REFERENCE="$REFERENCE"
+make paired-features TRIAL=construction REFERENCE="$REFERENCE"
+```
+
+All three runs finished five folds without fit warnings. The local run
+prefixes are `977b8038`, `3525e3c1` and `608361c3`, respectively. The
+first five rows below are the original paired control and individual groups
+from the preceding study. Scores are five-fold means in percent. F, R and N
+denote functional, functional needs repair and non-functional. Columns count
+predictors after transformation. Fit time sums the five pipeline fits.
+Elapsed time includes scoring and incremental tracking through the last fold.
+
+| Pipeline | Accuracy | Macro F1 | Balanced accuracy | F recall | R recall | N recall | R precision | Columns | Fit s | Elapsed s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Control | 79.484 | 67.768 | 65.768 | 87.577 | 32.860 | 76.866 | 52.032 | 39 | 69.5 | 84.7 |
+| Text | 79.638 | 67.981 | 65.964 | 87.856 | 33.237 | 76.801 | 52.307 | 39 | 83.9 | 116.3 |
+| Spatial | 79.592 | 67.841 | 65.858 | 87.658 | 32.889 | 77.025 | 51.750 | 41 | 53.8 | 67.1 |
+| Interactions | 79.541 | 67.867 | 65.800 | 87.755 | 32.889 | 76.757 | 52.893 | 41 | 55.2 | 77.3 |
+| Construction | 79.548 | 67.818 | 65.772 | 87.720 | 32.744 | 76.850 | 52.514 | 42 | 96.1 | 116.5 |
+| Pair | 79.630 | 67.810 | 65.824 | 87.740 | 32.686 | 77.047 | 51.582 | 41 | 77.9 | 88.6 |
+| Pair + interactions | 79.680 | 67.977 | 65.949 | 87.891 | 33.063 | 76.894 | 52.220 | 43 | 66.0 | 73.4 |
+| Pair + construction | 79.560 | 67.701 | 65.738 | 87.759 | 32.600 | 76.855 | 51.172 | 44 | 64.5 | 73.2 |
+
+#### Accuracy differences on matching folds
+
+Each cell is candidate accuracy minus comparator accuracy in percentage
+points. W/T/L uses the unrounded fold scores. Compare each addition to
+the pair to isolate its incremental contribution. The final row directly
+compares the two alternative additions.
+
+| Candidate vs comparator | 1 | 2 | 3 | 4 | 5 | Mean | Median | W/T/L |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Pair vs Control | +0.084 | -0.063 | +0.147 | +0.179 | +0.379 | +0.145 | +0.147 | 4/0/1 |
+| Pair + interactions vs Control | 0.000 | +0.210 | +0.074 | +0.189 | +0.505 | +0.196 | +0.189 | 4/1/0 |
+| Pair + construction vs Control | +0.200 | -0.189 | +0.095 | 0.000 | +0.274 | +0.076 | +0.095 | 3/1/1 |
+| Pair vs Text | +0.053 | -0.053 | -0.011 | -0.021 | -0.011 | -0.008 | -0.011 | 1/0/4 |
+| Pair vs Spatial | +0.063 | -0.042 | +0.084 | +0.032 | +0.053 | +0.038 | +0.053 | 4/0/1 |
+| Pair + interactions vs Text | -0.032 | +0.221 | -0.084 | -0.011 | +0.116 | +0.042 | -0.011 | 2/0/3 |
+| Pair + interactions vs Spatial | -0.021 | +0.231 | +0.011 | +0.042 | +0.179 | +0.088 | +0.042 | 4/0/1 |
+| Pair + interactions vs Interactions | +0.095 | +0.084 | -0.074 | +0.221 | +0.368 | +0.139 | +0.095 | 4/0/1 |
+| Pair + construction vs Text | +0.168 | -0.179 | -0.063 | -0.200 | -0.116 | -0.078 | -0.116 | 1/0/4 |
+| Pair + construction vs Spatial | +0.179 | -0.168 | +0.032 | -0.147 | -0.053 | -0.032 | -0.053 | 2/0/3 |
+| Pair + construction vs Construction | +0.505 | -0.179 | +0.074 | -0.147 | -0.189 | +0.013 | -0.147 | 2/0/3 |
+| Pair + interactions vs Pair | -0.084 | +0.274 | -0.074 | +0.011 | +0.126 | +0.051 | +0.011 | 3/0/2 |
+| Pair + construction vs Pair | +0.116 | -0.126 | -0.053 | -0.179 | -0.105 | -0.069 | -0.105 | 1/0/4 |
+| Pair + interactions vs Pair + construction | -0.200 | +0.400 | -0.021 | +0.189 | +0.231 | +0.120 | +0.189 | 3/0/2 |
+
+#### How much does each addition contribute?
+
+Before fitting, the follow-up review required an accuracy gain of at least
+0.05 percentage points over the pair, three or more fold wins, and no
+decline in mean macro F1, balanced accuracy or repair recall. This rule
+evaluates practical value within this exercise. A 0.05-point gain corresponds
+to about 24 predictions across the pooled validation rows.
+
+- **Pair:** Adding spatial features to normalized text lost four folds to
+  text alone. The accuracy difference was only −0.008 points, but repair
+  recall fell 0.550 points. The pair improved over spatial alone in four
+  folds. The individual gains did not add together.
+- **Interactions:** Adding the joint categories gained 0.0505 accuracy
+  points over the pair, just above the cutoff. The median gain was only
+  0.011 points. The pooled matrix shows 39 more correct functional
+  classifications and 13 more correct repair classifications, offset by
+  28 fewer correct non-functional classifications. The net was 24. Mean
+  macro F1 rose 0.167 points and balanced accuracy rose 0.125. Repair
+  recall gained 0.377 points, with two wins, two losses and one tie.
+  The first fold alone gained 2.03 repair recall points.
+- **Construction:** Adding construction to the pair lost four folds,
+  averaging −0.069 accuracy points with a median of −0.105. Macro F1,
+  balanced accuracy and repair recall fell by 0.109, 0.086 and 0.087 points.
+  Against construction alone the three-group run gained only 0.013 points
+  on average and lost three folds. Estimated age may overlap with the year
+  and survey information already available.
+- **Head to head:** The interaction pipeline gained 0.120 accuracy points,
+  0.276 macro F1 points and 0.211 balanced accuracy points over the
+  construction pipeline. Repair recall was 0.463 points higher. It used
+  one fewer predictor and took 1.5 more fit seconds.
+
+**Stop at three configurations.** Only interactions cleared the incremental
+rule. The highest-accuracy configuration beat normalized text alone by just
+0.042 points and lost that comparison on three folds. Its mean repair
+recall was 0.173 points lower. Retain normalization alone as the simpler
+comparison alongside the interaction pipeline. Fit times varied with machine
+load, and earlier and later trials ran at different times. Fewer seconds in
+one run cannot establish a lasting speed advantage.
+
+The training sets overlap, the transformations were selected on the same
+development folds, and nearby sites can share conditions. These results
+do not establish statistical significance or performance in unseen regions.
+The holdout and competition test features remain sealed. No four-group
+pipeline, geographic validation or tuning was run.
+
 ## Next experiments
 
 Compare future candidates on the same development folds. Separately test

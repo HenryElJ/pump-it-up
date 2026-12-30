@@ -757,8 +757,8 @@ pipeline, geographic validation or tuning was run.
 
 **Competition-oriented stratified validation stays primary.** The secondary
 question is how well the same pipelines classify water points in regions
-absent from training. The approved scope for implementation covers synthetic
-verification. Private fitting needs a separate approval after the local commit.
+absent from training. The [development results](#unseen-region-results) below use the approved
+five configurations. Further fitting requires separate approval.
 
 ### Fixed protocol
 
@@ -827,10 +827,243 @@ the pooled confusion matrix alongside the scores.
   from forecasting future surveys. The original runs have only aggregate
   evidence of snapshot identity, so matching support cannot prove key equality.
 
+### Unseen-region results
+
+**The largest observed change was the loss of repair detection.** Every
+pipeline lost over nine percentage points of pooled accuracy when entire
+regions were withheld. The strongest geographic accuracy was 70.41%, yet that
+pipeline identified just **one of 3,454** points needing repair. Spatial
+features gave a small, fairly consistent gain. Interactions helped mainly
+in the first two folds. Keep the primary stratified study for competition
+comparisons and track this result as a separate transfer risk.
+
+#### Scope and isolation
+
+Five clean LightGBM runs at `3c1edb5` completed all 25 fits with the same
+parameters, 39 starting predictors, development keys, label order and seed.
+The treatment names below are Control (original), Text (normalization),
+Spatial (coordinate screening plus grid cell), Pair (Text + Spatial), and
+Interactions (Pair + the two domain interactions). The final treatment
+contains all three groups. No parameter tuning, holdout scoring, competition
+test feature access or final training occurred.
+
+Each of the 21 regions was assigned to validation exactly once. Every split
+had **zero training/validation region overlap**, all three labels in training
+and validation, and disjoint row sets covering the development partition.
+The five runs shared identical assignment reports. The validation sizes sum
+to 47,520. Stratification is approximate because region membership takes
+priority. Repair prevalence ranged from 5.6% to 9.1% across validation folds.
+
+F = functional, R = functional needs repair, N = non functional. Each class
+entry gives its count and share within that partition. The validation set in
+each row contains all points from the listed regions. The training set
+contains the remaining regions. Rounded shares can sum to slightly above
+or below 100%.
+
+| Fold | Validation regions | Train n | Valid n | F | R | N |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | Dodoma, Lindi, Manyara, Mbeya | 39570 | 7950 | 3,820 (48.1%) | 721 (9.1%) | 3,409 (42.9%) |
+| 2 | Kagera, Kigoma, Mara, Singida, Tanga | 37330 | 10190 | 5,113 (50.2%) | 921 (9.0%) | 4,156 (40.8%) |
+| 3 | Arusha, Kilimanjaro, Morogoro, Tabora | 36597 | 10923 | 6,310 (57.8%) | 680 (6.2%) | 3,933 (36.0%) |
+| 4 | Dar es Salaam, Mtwara, Mwanza, Ruvuma | 40917 | 6603 | 3,153 (47.8%) | 372 (5.6%) | 3,078 (46.6%) |
+| 5 | Iringa, Pwani, Rukwa, Shinyanga | 35666 | 11854 | 7,411 (62.5%) | 760 (6.4%) | 3,683 (31.1%) |
+| All | 21 regions | — | 47520 | 25,807 (54.3%) | 3,454 (7.3%) | 18,259 (38.4%) |
+
+| Fold | Training F | Training R | Training N |
+| --- | ---: | ---: | ---: |
+| 1 | 21,987 (55.6%) | 2,733 (6.9%) | 14,850 (37.5%) |
+| 2 | 20,694 (55.4%) | 2,533 (6.8%) | 14,103 (37.8%) |
+| 3 | 19,497 (53.3%) | 2,774 (7.6%) | 14,326 (39.1%) |
+| 4 | 22,654 (55.4%) | 3,082 (7.5%) | 15,181 (37.1%) |
+| 5 | 18,396 (51.6%) | 2,694 (7.6%) | 14,576 (40.9%) |
+
+#### Matched performance
+
+All scores are percentages. Read each arrow as **original stratified →
+geographic**. The final column is the accuracy change in percentage points.
+The original runs used the same development partition, fixed LightGBM settings
+and class supports. The validation rows differ across the two protocols at
+each step. Shifts here are descriptive comparisons between validation methods.
+
+**Mean of the five folds** gives each fold equal weight. Per-class metrics
+use the project's zero-division rule, so a fold with no predicted repairs
+contributes zero repair precision.
+
+| Pipeline | Accuracy | Macro F1 | Balanced accuracy | F recall | R recall | N recall | R precision | Δ acc (pp) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Control | 79.48 → 69.75 | 67.77 → 47.22 | 65.77 → 48.68 | 87.58 → 83.10 | 32.86 → 0.05 | 76.87 → 62.89 | 52.03 → 5.00 | -9.73 |
+| Text | 79.64 → 70.01 | 67.98 → 47.37 | 65.96 → 48.84 | 87.86 → 83.86 | 33.24 → 0.00 | 76.80 → 62.66 | 52.31 → 0.00 | -9.63 |
+| Spatial | 79.59 → 70.14 | 67.84 → 47.51 | 65.86 → 49.02 | 87.66 → 83.75 | 32.89 → 0.05 | 77.03 → 63.25 | 51.75 → 6.67 | -9.45 |
+| Pair | 79.63 → 70.20 | 67.81 → 47.50 | 65.82 → 48.98 | 87.74 → 84.27 | 32.69 → 0.05 | 77.05 → 62.60 | 51.58 → 10.00 | -9.43 |
+| Interactions | 79.68 → 70.43 | 67.98 → 47.70 | 65.95 → 49.19 | 87.89 → 85.00 | 33.06 → 0.05 | 76.89 → 62.51 | 52.22 → 10.00 | -9.25 |
+
+**Pooled out-of-fold scores** give each development point one prediction.
+All pooled scores, including macro F1 and recalls, come from summed confusion
+counts. Accuracy weights folds by their validation sizes. The equal-size
+stratified folds yield identical mean and pooled accuracy. Their macro F1
+and precision can still differ after pooling.
+
+| Pipeline | Accuracy | Macro F1 | Balanced accuracy | F recall | R recall | N recall | R precision | Δ acc (pp) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Control | 79.48 → 69.91 | 67.77 → 47.49 | 65.77 → 48.96 | 87.58 → 84.88 | 32.86 → 0.03 | 76.87 → 61.97 | 51.99 → 9.09 | -9.57 |
+| Text | 79.64 → 70.10 | 67.99 → 47.58 | 65.96 → 49.05 | 87.86 → 85.37 | 33.24 → 0.00 | 76.80 → 61.77 | 52.25 → 0.00 | -9.54 |
+| Spatial | 79.59 → 70.23 | 67.85 → 47.73 | 65.86 → 49.19 | 87.66 → 85.22 | 32.89 → 0.03 | 77.03 → 62.33 | 51.73 → 14.29 | -9.36 |
+| Pair | 79.63 → 70.28 | 67.81 → 47.71 | 65.82 → 49.15 | 87.74 → 85.79 | 32.69 → 0.03 | 77.05 → 61.64 | 51.58 → 20.00 | -9.35 |
+| Interactions | 79.68 → 70.41 | 67.98 → 47.82 | 65.95 → 49.24 | 87.89 → 86.02 | 33.06 → 0.03 | 76.89 → 61.66 | 52.19 → 16.67 | -9.27 |
+
+The reference dropped from 32.86% stratified repair recall to 0.03% pooled
+geographic recall. It predicted repair only 11 times. Of 3,454 true repair
+cases, it assigned 2,536 to functional, 917 to non functional and one to
+repair. Text alone detected none. The other four pipelines each detected
+one, in fold 4. Fewer than a dozen repair predictions per candidate make
+precision very sensitive to a single correct classification. A higher
+overall accuracy offers little reassurance for repair triage.
+
+#### Fold variability and costs
+
+Accuracy by held-out fold (%). For instance, fold 4 contributes 20% to
+the unweighted mean but only 13.9% to pooled accuracy. Fold 5 contributes
+24.9% to pooled accuracy. The reference's best and worst scores differ by
+10.42 points, much larger than the gaps between candidate means.
+
+| Pipeline | 1 | 2 | 3 | 4 | 5 | Mean | Pooled |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Control | 64.91 | 65.35 | 69.90 | 73.27 | 75.33 | 69.75 | 69.91 |
+| Text | 65.41 | 65.00 | 69.60 | 74.25 | 75.77 | 70.01 | 70.10 |
+| Spatial | 66.11 | 65.64 | 69.92 | 73.78 | 75.26 | 70.14 | 70.23 |
+| Pair | 65.72 | 65.32 | 70.27 | 74.39 | 75.31 | 70.20 | 70.28 |
+| Interactions | 67.75 | 65.86 | 69.61 | 74.19 | 74.75 | 70.43 | 70.41 |
+
+Fit seconds sum five pipeline fits including preprocessing. Geographic
+elapsed time includes prediction, the regional audit and incremental
+metric logging. It excludes shared loading, split creation and control lookup.
+SD is the population standard deviation of five geographic accuracies in
+percentage points. There were no captured fit warnings.
+
+| Pipeline | Predictors | Stratified fit s | Geographic fit s | Geographic elapsed s | SD (pp) | Min–max accuracy |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Control | 39 | 69.5 | 72.3 | 86.9 | 4.16 | 64.91–75.33 |
+| Text | 39 | 83.9 | 307.1 | 329.5 | 4.42 | 65.00–75.77 |
+| Spatial | 41 | 53.8 | 134.6 | 150.7 | 3.90 | 65.64–75.26 |
+| Pair | 41 | 77.9 | 95.7 | 111.5 | 4.18 | 65.32–75.31 |
+| Interactions | 43 | 66.0 | 99.1 | 114.1 | 3.51 | 65.86–74.75 |
+
+Fit time varied with system load. In particular, Text's second fit took
+148.4 seconds, nearly half its summed fit time. Treat these as observed costs
+on the Intel Mac. A single timing cannot isolate a transformation's overhead.
+
+#### Do location and interaction features travel?
+
+Paired validation accuracy changes below compare candidates on identical
+**geographic** folds, in percentage points. Positive values favor the
+first pipeline. Wins, ties and losses (W/T/L) use unrounded counts.
+
+| Comparison | 1 | 2 | 3 | 4 | 5 | Mean | Pooled | Folds W/T/L | Regions W/T/L |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Text vs Control | +0.50 | -0.35 | -0.30 | +0.98 | +0.44 | +0.25 | +0.19 | 3/0/2 | 11/1/9 |
+| Spatial vs Control | +1.21 | +0.29 | +0.02 | +0.51 | -0.08 | +0.39 | +0.32 | 4/0/1 | 15/1/5 |
+| Pair vs Text | +0.31 | +0.32 | +0.68 | +0.14 | -0.46 | +0.20 | +0.18 | 4/0/1 | 15/0/6 |
+| Pair vs Spatial | -0.39 | -0.32 | +0.36 | +0.61 | +0.05 | +0.06 | +0.04 | 3/0/2 | 11/0/10 |
+| Interactions vs Pair | +2.03 | +0.54 | -0.67 | -0.20 | -0.56 | +0.23 | +0.13 | 2/0/3 | 10/0/11 |
+| Interactions vs Control | +2.84 | +0.51 | -0.29 | +0.92 | -0.58 | +0.68 | +0.50 | 3/0/2 | 14/1/6 |
+
+- **Spatial helped modestly under both comparisons.** Adding spatial
+  screening and cells to the control gained 153 correct classifications,
+  improving pooled accuracy by 0.32 points and pooled macro F1 by 0.24.
+  Adding the same features to Text gained 86 correct cases, or 0.18 points.
+  Both contrasts won four folds and 15 regions. Both lost in fold 5.
+  Spatial alone had the highest pooled non-functional recall at 62.33%.
+  Nearby sites can straddle borders and a held-out category can map to
+  missing, so this is evidence for modest transfer under one partition.
+- **Interactions were less consistent.** The extra joint categories
+  gained 64 correct classifications over Pair. The first two folds gained
+  161 and 55 cases, while the other three lost 73, 13 and 66. Fold 1
+  accounted for more than the total net improvement. The pooled gain of
+  0.13 points included 60 more correctly identified functional points and
+  four more non-functional ones. Repair detections were unchanged. In
+  Kilimanjaro the joint categories lost 76 correct classifications relative
+  to Pair; in Mbeya they gained 97. Keep this contrast under review.
+- The combined interaction pipeline had the highest mean and pooled
+  accuracy, with the smallest fold SD. It still lost to Pair in three folds
+  and eleven regions. The 0.50-point pooled advantage over Control is small
+  beside the 9.27-point shift versus its own stratified run.
+
+#### Which regions were difficult?
+
+This table gives aggregate accuracy (%) for each named validation region.
+Largest class is its most frequent true label's share. Its size describes
+how much class mix alone might affect accuracy. It uses validation labels
+only for interpretation. Each region in a fold shares that fold's fitted
+model with the other validation regions.
+
+| Region | Fold | n | Largest class % | Repair share % | Control | Text | Spatial | Pair | Interactions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Kigoma | 2 | 2238 | 48.17 | 21.22 | 54.29 | 54.38 | 54.65 | 53.71 | 54.69 |
+| Mbeya | 1 | 3739 | 50.04 | 10.70 | 59.64 | 60.63 | 61.27 | 60.36 | 62.96 |
+| Dodoma | 1 | 1754 | 45.72 | 9.81 | 62.09 | 63.17 | 63.91 | 64.20 | 68.13 |
+| Mara | 2 | 1591 | 52.67 | 2.70 | 62.16 | 61.79 | 62.29 | 61.53 | 62.92 |
+| Mwanza | 4 | 2493 | 48.50 | 5.58 | 65.46 | 68.83 | 66.23 | 68.31 | 67.11 |
+| Rukwa | 5 | 1460 | 53.22 | 7.26 | 66.23 | 67.05 | 67.33 | 67.47 | 66.58 |
+| Kagera | 2 | 2652 | 51.89 | 9.31 | 66.29 | 65.35 | 66.21 | 66.40 | 66.44 |
+| Shinyanga | 5 | 4001 | 56.09 | 12.92 | 67.88 | 68.48 | 68.43 | 68.03 | 67.53 |
+| Kilimanjaro | 3 | 3519 | 59.85 | 7.64 | 68.49 | 68.66 | 68.74 | 69.14 | 66.98 |
+| Arusha | 3 | 2660 | 68.65 | 5.15 | 68.61 | 67.78 | 68.76 | 69.14 | 68.12 |
+| Tanga | 2 | 2064 | 56.59 | 2.57 | 69.33 | 69.38 | 69.48 | 69.77 | 69.53 |
+| Morogoro | 3 | 3167 | 53.93 | 7.55 | 71.27 | 70.70 | 70.70 | 71.27 | 71.83 |
+| Pwani | 5 | 2097 | 59.32 | 1.53 | 72.29 | 71.58 | 72.29 | 71.86 | 71.24 |
+| Tabora | 3 | 1577 | 55.29 | 2.22 | 72.48 | 72.54 | 72.92 | 72.73 | 73.49 |
+| Mtwara | 4 | 1359 | 61.74 | 7.14 | 73.44 | 73.14 | 74.61 | 73.73 | 73.58 |
+| Lindi | 1 | 1197 | 63.41 | 6.43 | 74.77 | 74.77 | 76.27 | 75.61 | 74.85 |
+| Manyara | 1 | 1260 | 62.38 | 5.71 | 75.08 | 73.81 | 73.89 | 74.37 | 74.68 |
+| Singida | 2 | 1645 | 47.48 | 6.26 | 76.96 | 76.47 | 78.12 | 77.45 | 78.36 |
+| Ruvuma | 4 | 2089 | 55.19 | 6.37 | 79.66 | 78.89 | 79.56 | 79.46 | 80.52 |
+| Dar es Salaam | 4 | 662 | 55.59 | 0.45 | 82.18 | 82.33 | 82.33 | 82.63 | 82.18 |
+| Iringa | 5 | 4296 | 77.89 | 2.44 | 86.85 | 87.57 | 85.75 | 86.43 | 85.96 |
+
+**Kigoma** was hardest under all five pipelines (about 54–55%). Repair
+cases accounted for 475 of 2,238 points (21.22%), almost triple the overall
+share. The control missed all 475 and assigned 426 of 685 non-functional
+points to functional. **Mbeya** was second hardest and **Mara** also stayed
+below 63%. Mara's repair share was only 2.70%, so class imbalance alone
+cannot account for every difficult region. The control called 443 of its
+838 non-functional points functional. **Dodoma** went from 62.09% to
+68.13% with the three-group pipeline. **Iringa** had the highest scores,
+with a functional share of 77.89%. These regional differences can reflect
+class mix, survey coverage and the other regions omitted with each one.
+
+#### Audit trail and limitations
+
+Local run prefixes link geographic results to stratified controls:
+
+| Pipeline | Geographic | Stratified |
+| --- | --- | --- |
+| Control | `1541bc80` | `9403937b` |
+| Text | `1158d078` | `eae81e40` |
+| Spatial | `8b48a511` | `d91d63be` |
+| Pair | `fbe5df90` | `977b8038` |
+| Interactions | `34eaa747` | `3525e3c1` |
+
+The standard runner logs region aliases and aggregate fold distributions.
+For this approved assessment, an external read-only Python monitoring hook
+observed the shared scorer immediately before confusion-matrix accumulation.
+It grouped current validation counts by normalized region and retained only
+local aggregate matrices. It did not change the fitted pipelines or expose
+per-site predictions. The 25 region collections reproduced all 25 logged
+fold accuracies, class supports and five pooled matrices. A standard rerun
+supplies the fold report; the supplementary named-region table requires
+equivalent aggregate observation during scoring.
+
+One seed and five overlapping training sets do not establish a stable regional
+ranking. The protocol simultaneously changes location coverage, category
+availability, class proportions and training size. It cannot attribute the
+drop to coordinates alone. The comparison also reuses candidates previously
+screened on development labels. It provides a secondary check of robustness,
+not a new basis for selecting the competition model or discarding predictors.
+
 ## Next experiments
 
-Keep the existing stratified comparisons as the primary development record.
-Review the regional results before considering any additional feature study.
+Keep the primary stratified record intact. Review repair-class errors and
+regional coverage with the project team before authorizing further work.
 
 For CI, start with a GitHub Actions pull request job on Python 3.13.
 Run Ruff lint and format checks through a planned `make lint` target and

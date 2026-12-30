@@ -1163,8 +1163,152 @@ Their rate divides by all actual F and N cases. Scores use the known class
 order and zero precision when a class receives no alerts. Logged matrices
 and aggregate diagnostics contain no site IDs or individual predictions.
 
-Private weighted results are pending authorization. Keep the original
-competition comparison primary and both reserved datasets sealed.
+### Matched development results
+
+**Keep the unweighted model as the primary competition baseline.** Class
+weighting improved repair recall under stratification but reduced accuracy
+in every fold. Across unseen regions it recovered just 13 additional repair
+cases and produced 155 additional false repair alerts. The two comparisons
+answer different questions. Pair corresponding folds only within a protocol.
+
+Both controls passed compatibility checks before fitting at clean revision
+`caefd41`. The stratified comparison used `9403937b` and the geographic
+comparison used `1541bc80` (local run prefixes). The geographic control
+points to that same stratified control. The original source for development
+loading, LightGBM and group assignment was unchanged. Development support,
+recorded score histories, configuration, seed and dependency checks agreed.
+The reconstructed geographic assignment report matched the original.
+The archived controls lack membership fingerprints. Aggregate agreement
+cannot independently verify historical membership at row level.
+
+The new runs are `4529a796` and `a743035d`. Both finished all five folds
+without captured fit warnings. The earlier interrupted run `78fccd83`
+was marked KILLED after process exit with no saved validation scores. It
+contributes no evidence. The only changed estimator parameter was
+`class_weight`. There was no resampling, threshold adjustment or search.
+
+#### Performance and time
+
+Percentages below are recomputed from pooled validation matrices on the
+same 47,520 development points. Fit seconds include fold-local transforms.
+Elapsed seconds also include scoring, instrumentation and incremental logging.
+The new audits perform a second probability check outside the fit timer.
+Timings represent individual local runs under varying machine load.
+
+| Protocol | Weighting | Accuracy | Macro F1 | Balanced accuracy | Fit s | Elapsed s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Stratified | None | 79.484% | 67.773% | 65.768% | 69.5 | 84.7 |
+| Stratified | Balanced | 76.004% | 66.949% | 70.080% | 81.9 | 103.7 |
+| Geographic | None | 69.912% | 47.492% | 48.961% | 72.3 | 86.9 |
+| Geographic | Balanced | 69.000% | 47.390% | 48.80% | 69.8 | 89.8 |
+
+Pooled precision / recall in percent, in the same class order as above.
+
+| Protocol | Weighting | F | R | N |
+| --- | --- | ---: | ---: | ---: |
+| Stratified | None | 79.94 / 87.58 | 51.99 / 32.86 | 82.24 / 76.87 |
+| Stratified | Balanced | 82.66 / 77.87 | 33.76 / 55.04 | 80.34 / 77.33 |
+| Geographic | None | 69.81 / 84.88 | 9.09 / 0.029 | 70.15 / 61.97 |
+| Geographic | Balanced | 70.56 / 81.06 | 7.82 / 0.405 | 67.01 / 64.93 |
+
+The two weighted confusion matrices use the same true-row convention as the
+archived controls. The final column gives pooled prediction counts. Actual
+class totals stayed fixed at 25,807 / 3,454 / 18,259 (54.31 / 7.27 / 38.42%).
+
+| Balanced run | True F → F / R / N | True R → F / R / N | True N → F / R / N | Predicted F / R / N |
+| --- | --- | --- | --- | --- |
+| Stratified | 20096 / 2725 / 2986 | 1083 / 1901 / 470 | 3134 / 1005 / 14120 | 24313 / 5631 / 17576 |
+| Geographic | 20920 / 111 / 4776 | 2380 / 14 / 1060 | 6350 / 54 / 11855 | 29650 / 179 / 17691 |
+
+#### Operating cost of repair alerts
+
+| Protocol | Weights | Alerts | Correct repairs | Missed repairs | False alerts | False-positive rate |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Stratified | None | 2,183 | 1,135 | 2,319 | 1,048 | 2.378% |
+| Stratified | Balanced | 5,631 | 1,901 | 1,553 | 3,730 | 8.465% |
+| Geographic | None | 11 | 1 | 3,453 | 10 | 0.023% |
+| Geographic | Balanced | 179 | 14 | 3,440 | 165 | 0.374% |
+
+- **Primary CV:** Repair recall rose 22.18 percentage points. The net 766
+  additional hits came with 2,682 additional false alerts. Functional recall
+  fell 9.71 points. Balanced accuracy improved 4.31 points while macro F1
+  declined 0.82 and accuracy fell 3.48. About two thirds of alerts were false.
+- **Unseen regions:** Repair recall increased from 0.029% to 0.405%, a gain
+  of 0.376 points. The model still missed 99.59% of repair cases. It correctly
+  classified 986 fewer functional points and 540 more non-functional points.
+  Including the 13 extra repair hits gives a net loss of 433 correct decisions,
+  or 0.91 accuracy points. Both pooled macro F1 and balanced accuracy declined.
+  The marginal exchange was about 12 additional false alerts per additional
+  correct repair classification. These are aggregate differences, not counts
+  of specific points changing categories.
+
+#### Fold consistency and implementation audit
+
+Each cell shows unweighted → weighted repair detections against true support.
+Geographic weighted alerts include hits and false alarms. Accuracy differences
+are weighted minus control in percentage points on each corresponding fold.
+
+| Step | Stratified repairs | Stratified Δ accuracy | Geographic repairs | Geographic alerts | Geographic Δ accuracy |
+| --- | --- | ---: | --- | ---: | ---: |
+| 1 | 223 → 370 / 690 | −3.914 | 0 → 4 / 721 | 21 | −1.698 |
+| 2 | 225 → 381 / 691 | −3.683 | 0 → 4 / 921 | 40 | −0.599 |
+| 3 | 239 → 380 / 691 | −3.451 | 0 → 1 / 680 | 33 | −0.952 |
+| 4 | 233 → 387 / 691 | −3.167 | 1 → 2 / 372 | 32 | −1.833 |
+| 5 | 215 → 383 / 691 | −3.188 | 0 → 3 / 760 | 53 | −0.101 |
+
+The geographic folds have unequal sizes. Equal-fold mean accuracy moved from
+69.75% to 68.71%, while pooled accuracy moved from 69.91% to 69.00%.
+Mean repair recall rose from 0.054% to 0.414%. Every fold gained some repair
+hits and lost accuracy under both protocols. The stratified task still dominates
+model comparisons.
+
+The ten weighted folds had zero decoding or categorical mismatches. Native
+probability argmax agreed with the class names returned by the pipeline.
+The recorded repair weights ranged from 4.58 to 4.59 under stratification
+and 4.40 to 4.91 under geographic isolation. The following validation counts
+are unseen non-null levels relative to each training vocabulary, summed over
+folds. The same field can lose support because of location or collection practice.
+
+| Categorical field | Stratified unseen | Geographic unseen |
+| --- | ---: | ---: |
+| region | 0 | 47,520 |
+| region_code | 1 | 36,057 |
+| lga | 1 | 47,520 |
+| ward | 68 | 43,936 |
+| installer | 1,087 | 13,940 |
+| funder | 957 | 14,397 |
+
+The mean repair score among actual repair cases ranged from 0.488 to 0.508
+by stratified fold and 0.043 to 0.059 by geographic fold. The latter low
+scores persisted despite increased training weight. Missing geographic context
+and regional differences remain plausible contributors. These observations
+cannot isolate their effects or establish calibration. The archived unweighted
+models have no saved category vocabularies or score distributions to inspect.
+
+### Fold fingerprints for future comparison
+
+A local Python 3.13 monitoring callback observed the split arrays as the
+committed evaluator was entered, after both reference checks and before
+fitting. This kept the implementation revision clean. Each new MLflow run
+contains `fold_fingerprints.json` with the development digest, step numbers,
+sizes and SHA-256 values for training and validation membership and order.
+The observer also logged its source digest. The roles partitioned the same
+development population and validation covered each key exactly once.
+
+To recompute a digest, convert keys to strings, sort lexicographically for
+membership or preserve splitter order for an ordered check. Serialize the
+array via `json.dumps(items, ensure_ascii=False, separators=(',', ':'))`,
+encode UTF-8 and take SHA-256. No key list or individual prediction was
+written. The observer was external to the training commit. The Make target
+alone does not emit this extra artifact. These digests check future split
+identity, without certifying unchanged feature content or proving historical
+row-level equality.
+
+## Next experiments
+
+Stop for review. Keep stratified accuracy primary and geographic performance
+secondary. The holdout and competition test features remain sealed. No tuning
+or submission is authorized by this comparison.
 
 ## Next experiments
 

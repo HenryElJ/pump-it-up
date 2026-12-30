@@ -1060,10 +1060,115 @@ drop to coordinates alone. The comparison also reuses candidates previously
 screened on development labels. It provides a secondary check of robustness,
 not a new basis for selecting the competition model or discarding predictors.
 
+## Repair recall investigation
+
+**The original geographic reference almost never issued a repair alert.**
+This is visible in the predicted class counts before calculating any recall
+ratio. The primary metric remains stratified accuracy. The region-disjoint
+results address robustness to unseen regions.
+
+### Diagnostic checks on the archived controls
+
+Use the original LightGBM input schema and tree settings. Run prefixes
+`9403937b` (stratified) and `1541bc80` (geographic) both covered 47,520
+development rows in total, with true counts of 25,807 functional (F),
+3,454 functional needs repair (R) and 18,259 non functional (N).
+The columns below are predictions in F / R / N order. The rows correspond
+to true labels. The pooled matrices were read from the finished local runs.
+
+| Control | Actual F → F / R / N | Actual R → F / R / N | Actual N → F / R / N | Predicted F / R / N |
+| --- | --- | --- | --- | --- |
+| Stratified | 22601 / 727 / 2479 | 1768 / 1135 / 551 | 3903 / 321 / 14035 | 28272 / 2183 / 17065 |
+| Region-grouped | 21906 / 3 / 3898 | 2536 / 1 / 917 | 6937 / 7 / 11315 | 31379 / 11 / 16130 |
+
+The geographic matrices below sum across the saved regional counts in
+each validation fold. They exactly reproduce pooled counts, archived fold
+accuracy and class recalls. Each forecast is counted once. R train support
+is the number available to fit that fold.
+
+| Fold | R train support | Actual F / R / N | Predicted F / R / N | R hits | False R alerts |
+| --- | ---: | --- | --- | ---: | ---: |
+| 1 | 2,733 | 3820 / 721 / 3409 | 4386 / 0 / 3564 | 0 | 0 |
+| 2 | 2,533 | 5113 / 921 / 4156 | 6929 / 2 / 3259 | 0 | 2 |
+| 3 | 2,774 | 6310 / 680 / 3933 | 7884 / 4 / 3035 | 0 | 4 |
+| 4 | 3,082 | 3153 / 372 / 3078 | 3350 / 4 / 3249 | 1 | 3 |
+| 5 | 2,694 | 7411 / 760 / 3683 | 8830 / 1 / 3023 | 0 | 1 |
+
+The validation repair share varies from 5.63% to 9.07% across folds
+and from 0.45% in Dar es Salaam to 21.22% in Kigoma. All geographic training
+folds have thousands of repair labels. Stratified repair recall ranges from
+31.11% to 34.59%. Only geographic fold 4 detected any repair case. Its
+1/372 recall accounts for the 0.054% equal-fold average. Pooled recall is
+1/3,454 (0.029%). The reference made 1,048 false repair alerts under
+stratification and 10 under grouping. The latter reflects a near absence of
+alerts. It does not show that repairs can be ruled out reliably.
+
+### Scoring and category audit
+
+The original pipeline sends class names directly to LightGBM. The integer
+target encoder is exclusive to XGBoost. Synthetic checks present the three
+classes in a different order from the report, compare native probability
+argmax decoded through the fitted class vocabulary with the pipeline's output,
+and verify all three predictions. An asymmetric example verifies the alert
+column, missed repairs, class metrics and zero-prediction rule independently.
+
+The training vocabulary determines categorical codes in every fold. A
+held-out level and an actual null both receive the missing code −1. A
+synthetic probe verifies identical probabilities when an unseen level is
+replaced by missing, under both weighting choices. It also checks that known
+levels keep their codes. A region never observed in training therefore loses
+its direct regional category. Other local identifiers can also lose support.
+
+The archived matrices rule out a simple reporting-axis error. The same
+class path successfully detected 1,135 repair cases under stratification.
+These observations favor a transfer problem involving local category support,
+prevalence and the minority decision boundary. They do not prove a specific
+cause. Historical controls did not persist fitted trees or probabilities.
+Synthetic checks cannot retrospectively inspect a historical tree.
+
+### Fixed class-weight comparison
+
+Only with explicit training approval, set `GEOGRAPHIC` to the full ID of the
+finished unweighted geographic reference from the tracking store. The runner
+follows its link to the original stratified reference. It checks both clean
+runs, original predictors, partition and CV parameters, model settings,
+package versions, database modification time, class and fold supports,
+precision/recall histories and pooled counts before fitting either candidate.
+The geographic assignment report must match exactly. Historical row IDs were
+not logged. Deterministic reconstruction and agreement of all available
+aggregates are evidence of matching folds, without a historical key digest.
+
+```sh
+source .venv/bin/activate
+make repair-check GEOGRAPHIC="$GEOGRAPHIC"
+```
+
+This command schedules exactly two development CV runs, primary stratified
+first and secondary geographic second. Keep the existing 39 predictors,
+native fold-local preprocessing, seed, tree parameters and prediction rule.
+The sole estimator change is `class_weight="balanced"`. Each training fold
+assigns weight n / (3 × class count) using its own labels. Validation points
+each contribute once without weights. Interpret these scores under the
+original class distribution. Weighted model outputs are not calibrated
+estimates of maintenance demand.
+
+The local `-repair-check` experiment links each run to its matched control.
+Check aggregate fold diagnostics in `audit/fold_1.json` through
+`audit/fold_5.json`, including training weights, vocabulary order, missing
+and unseen counts, class support, and confusion counts. Native label decoding
+and categorical handling must agree before the fold is logged. Review
+`pooled.*`, `control.*`, `change.*`, fold score differences in percentage
+points, fit seconds and elapsed time. False alerts are F → R plus N → R.
+Their rate divides by all actual F and N cases. Scores use the known class
+order and zero precision when a class receives no alerts. Logged matrices
+and aggregate diagnostics contain no site IDs or individual predictions.
+
+Private weighted results are pending authorization. Keep the original
+competition comparison primary and both reserved datasets sealed.
+
 ## Next experiments
 
-Keep the primary stratified record intact. Review repair-class errors and
-regional coverage with the project team before authorizing further work.
+Wait for the repair comparison review before any further modeling.
 
 For CI, start with a GitHub Actions pull request job on Python 3.13.
 Run Ruff lint and format checks through a planned `make lint` target and

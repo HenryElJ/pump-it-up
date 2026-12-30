@@ -19,6 +19,7 @@ from .boosting import BOOSTERS, CPU_WORKERS, native_pipeline
 from .eda import load_development, SEED, TARGET
 from .features import GROUPS, RARE_MIN, TEXT
 from .geography import CONFIGURATIONS, pooled_scores, region_folds
+from .repair import audit_fold, repair_counts, verify_folds
 
 EXPERIMENT = "water-point-baselines"
 STORE = Path("data/derived/mlflow")
@@ -164,8 +165,12 @@ def stratified_controls(client, experiment_id, reference_id, expected, versions,
 
 
 def train(database, directory=STORE, models=DEFAULT_MODELS, *, groups=None, combine=False,
-          comparison=None, reference_run=None, geographic=False):
-    if geographic:
+          comparison=None, reference_run=None, geographic=False, repair_check=False):
+    if repair_check:
+        if models != DEFAULT_MODELS or not reference_run or comparison or groups is not None or combine or geographic:
+            raise ValueError("Supply only the completed geographic LightGBM control ID")
+        models = ("lightgbm",)
+    elif geographic:
         if models != DEFAULT_MODELS or not reference_run or comparison is not None or groups is not None or combine:
             raise ValueError("Geographic validation requires only the original feature reference ID")
         models = ("lightgbm",)
@@ -201,6 +206,41 @@ def train(database, directory=STORE, models=DEFAULT_MODELS, *, groups=None, comb
     if groups is not None:
         params["command"] = "make features GROUPS='" + " ".join(groups) + "'" + (" COMBINE=1" if combine else "")
 
+    if repair_check:
+        # Validate both archived controls before fitting either weighted pipeline.
+        geo_client, geo_experiment = local_client(directory, EXPERIMENT + "-geographic")
+        old_geo = geo_client.get_run(reference_run)
+        original = old_geo.data.params["stratified_run"]
+        estimator = selected["lightgbm"]
+        expected = {
+            **params, **preprocessing("lightgbm"), "model": type(estimator).__name__,
+            **estimator.get_params(),
+        }
+        geo_params = {
+            "cv": "StratifiedGroupKFold(5, shuffle=True)", "group_column": "region",
+            "validation_role": "secondary geographic robustness",
+            "stratified_reference": original, "stratified_run": original,
+        }
+        grouped, assignment = region_folds(target, features["region"])
+        controls = []
+        for exp, uid, split, spec, report in (
+            (experiment_id, original, folds, {}, None),
+            (geo_experiment, reference_run, grouped, geo_params, assignment),
+        ):
+            if Path(database).stat().st_mtime * 1000 > client.get_run(uid).info.start_time:
+                raise ValueError("Development database changed since control fit")
+            history = reference_scores(client, exp, uid, {**expected, **spec}, packages)
+            aggregate = verify_folds(client, uid, history, target, split, report)
+            controls.append((uid, history, aggregate))
+        params.update({
+            "command": f"make repair-check GEOGRAPHIC={reference_run}",
+            "weight_rule": "training-fold n / (3 * class count)",
+            "unweighted_stratified": original,
+            "unweighted_geographic": reference_run,
+        })
+        estimator.set_params(class_weight="balanced")
+        client, experiment_id = local_client(directory, EXPERIMENT + "-repair-check")
+
     if geographic:
         estimator = selected["lightgbm"]
         controls = stratified_controls(client, experiment_id, reference_run, {
@@ -224,8 +264,10 @@ def train(database, directory=STORE, models=DEFAULT_MODELS, *, groups=None, comb
             **estimator.get_params(),
         }, packages)
 
-    def run_candidate(name, estimator, changes=None):
+    def run_candidate(name, estimator, changes=None, *, matched=None):
         title = name if changes is None else "lightgbm_" + ("+".join(changes) or "reference")
+        if repair_check:
+            title = "lightgbm_balanced_" + ("geographic" if geographic else "stratified")
         run = client.create_run(experiment_id, run_name=title)
         run_id = run.info.run_id
         try:
@@ -248,9 +290,13 @@ def train(database, directory=STORE, models=DEFAULT_MODELS, *, groups=None, comb
                     configuration["minimum_level_count"] = RARE_MIN
                 if {"rare", "normalize", "frequency"}.intersection(changes):
                     configuration["text_columns"] = ",".join(TEXT)
+            if repair_check:
+                old_pooled = matched
+                configuration["matched_control"] = reference_id
+            elif geographic:
+                historical, old_mean, old_pooled = controls[changes]
+                configuration["stratified_run"] = historical
             if geographic:
-                historical_id, old_mean, old_pooled = controls[changes]
-                configuration["stratified_run"] = historical_id
                 client.log_dict(run_id, assignment, "region_folds.json")
                 client.log_metric(run_id, "region_count", assignment["region_count"])
             for key, value in configuration.items():
@@ -280,7 +326,14 @@ def train(database, directory=STORE, models=DEFAULT_MODELS, *, groups=None, comb
                     flush=True,
                 )
 
-            results, matrix = evaluate(pipeline, features, target, folds, on_fold=record_fold)
+            def diagnose(step, model, validation, training_labels, actual, predicted):
+                report = audit_fold(model, validation, training_labels, actual, predicted)
+                client.log_dict(run_id, report, f"audit/fold_{step}.json")
+                for key, value in repair_counts(report["counts"]).items():
+                    client.log_metric(run_id, "fold." + key, value, step=step)
+
+            hooks = {"audit": diagnose} if repair_check else {}
+            results, matrix = evaluate(pipeline, features, target, folds, on_fold=record_fold, **hooks)
             client.log_metric(run_id, "total.elapsed_seconds", perf_counter() - start)
             summary = results.mean().to_frame("mean")
             summary["std"] = results.std(ddof=0)
@@ -289,17 +342,24 @@ def train(database, directory=STORE, models=DEFAULT_MODELS, *, groups=None, comb
                 client.log_metric(run_id, f"std.{key}", row["std"])
             for key in ("fit_seconds", "fit_warnings", "convergence_warnings"):
                 client.log_metric(run_id, f"total.{key}", float(results[key].sum()))
-            if geographic:
-                if matrix.sum(axis=1).tolist() != assignment["development"]["counts"]:
-                    raise ValueError("Pooled validation counts do not match development support")
-                for key, value in pooled_scores(matrix).items():
+            if geographic and matrix.sum(axis=1).tolist() != assignment["development"]["counts"]:
+                raise ValueError("Pooled validation counts do not match development support")
+            if geographic or repair_check:
+                pooled = pooled_scores(matrix)
+                if repair_check:
+                    pooled.update(repair_counts(matrix))
+                for key, value in pooled.items():
                     client.log_metric(run_id, "pooled." + key, float(value))
-                    client.log_metric(run_id, "shift.pooled_" + key + "_pp",
-                                      100 * (value - old_pooled[key]))
-                    client.log_metric(run_id, "shift.mean_" + key + "_pp",
-                                      100 * (summary.loc[key, "mean"] - old_mean[key]))
+                    if repair_check:
+                        client.log_metric(run_id, "control." + key, float(old_pooled[key]))
+                        client.log_metric(run_id, "change." + key, float(value - old_pooled[key]))
+                    else:
+                        client.log_metric(run_id, "shift.pooled_" + key + "_pp",
+                                          100 * (value - old_pooled[key]))
+                        client.log_metric(run_id, "shift.mean_" + key + "_pp",
+                                          100 * (summary.loc[key, "mean"] - old_mean[key]))
                 print(f"{title} mean accuracy={results.accuracy.mean():.5f} "
-                      f"pooled accuracy={pooled_scores(matrix)['accuracy']:.5f}", flush=True)
+                      f"pooled accuracy={pooled['accuracy']:.5f}", flush=True)
             client.log_dict(run_id, {
                 "actual_rows": list(LABELS),
                 "predicted_columns": list(LABELS),
@@ -314,6 +374,16 @@ def train(database, directory=STORE, models=DEFAULT_MODELS, *, groups=None, comb
             raise
         client.set_terminated(run_id)
         return run_id, results
+
+    if repair_check:
+        reference_id, reference, matched = controls[0]
+        run_candidate("lightgbm", estimator, (), matched=matched)
+        geographic = True
+        params.update(geo_params)
+        folds = grouped
+        reference_id, reference, matched = controls[1]
+        run_candidate("lightgbm", estimator, (), matched=matched)
+        return
 
     if geographic:
         # Only candidates within this protocol share paired validation folds.
@@ -355,6 +425,7 @@ if __name__ == "__main__":
     choice = parser.add_mutually_exclusive_group()
     choice.add_argument("--models", nargs="+", choices=[*candidates(), *BOOSTERS], default=DEFAULT_MODELS)
     choice.add_argument("--features", nargs="*", choices=GROUPS, help="LightGBM reference then single groups")
+    choice.add_argument("--repair-check", action="store_true", help="Only the two fixed balanced fits")
     choice.add_argument("--geographic", action="store_true", help="Secondary region-disjoint validation")
     choice.add_argument("--comparison", choices=COMPARISONS)
     parser.add_argument("--reference-run", help="Original stratified LightGBM feature control ID")
@@ -365,4 +436,4 @@ if __name__ == "__main__":
         parser.error("--combine requires --features")
     train(Path(os.environ.get("PUMPS_DB", "data/derived/pumps.duckdb")), models=args.models,
           groups=groups, combine=args.combine, comparison=args.comparison, reference_run=args.reference_run,
-          geographic=args.geographic)
+          geographic=args.geographic, repair_check=args.repair_check)

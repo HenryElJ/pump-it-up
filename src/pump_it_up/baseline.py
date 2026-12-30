@@ -98,7 +98,7 @@ def scores(actual, predicted):
     return metrics
 
 
-def evaluate(pipeline, features, target, folds, *, on_fold=None):
+def evaluate(pipeline, features, target, folds, *, on_fold=None, audit=None):
     """Return only fold summaries and a pooled matrix, never row predictions."""
     if not features.index.equals(target.index) or not features.index.is_unique:
         raise ValueError("Expected matched unique development keys")
@@ -122,6 +122,8 @@ def evaluate(pipeline, features, target, folds, *, on_fold=None):
         })
         if "features" in model.named_steps:
             results[-1]["feature_count"] = model["preprocess"].n_features_in_
+        if audit is not None:
+            audit(step, model, features.iloc[valid], target.iloc[train], actual, predicted)
         del model  # Release the fitted trees before the next fold starts.
         if on_fold is not None:
             on_fold(step, results[-1])

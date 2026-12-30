@@ -44,3 +44,7 @@ paired-features:
 .PHONY: geographic
 geographic:
 	$(PYTHON) -m src.pump_it_up.train --geographic --reference-run "$(REFERENCE)"
+
+.PHONY: repair-check
+repair-check:
+	$(PYTHON) -m src.pump_it_up.train --repair-check --reference-run "$(GEOGRAPHIC)"
